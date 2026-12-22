@@ -47,7 +47,8 @@ sources: checked N / empty N / unavailable N
 ```
 
 Exit code is 0 if at least one source was read and 2 if every source was unavailable (then the `--out` file is
-left unchanged, so an outage never wipes your last good calendar). Bad input (unknown region, missing `--exclude` file) exits 1.
+left unchanged, so an outage never wipes your last good calendar). A reversed range (`--from` later than `--to`) also exits 2
+with an error, before any source is fetched and without touching `--out`. Other bad input (unknown region, missing `--exclude` file) exits 1.
 
 ## Sources
 
@@ -69,7 +70,8 @@ Bot-protected pages are never bypassed.
 - **Series:** when several rows share one URL (a weekly meetup page), each date is kept. A row is a duplicate only if
   the same URL is already within ±1 day.
 - **Near-duplicate titles:** the same title without the year and trailing labels, within ±1 day, because feeds convert UTC to
-  the California date differently.
+  the California date differently. On an adjacent day the equal title counts only when the links are equal or one side has
+  no link: the same title with two different links on two evenings stays two events.
 - **Earlier imports:** the same checks run against every `--exclude` file.
 - **Near-duplicate titles, prefix form:** "Demo Day" vs "Demo Day Finals" count as one event only on the same day.
 - **Series seen before:** a URL that an `--exclude` file holds on 2+ dates stays a series, so the last new date is kept.

@@ -13,14 +13,18 @@ Rules:
       - A URL also counts as a series when an --exclude file already holds it on 2+ different dates, so the last
         remaining date of a weekly series is not mistaken for a moved one-off after the others were imported.
       - Title: same normalized title (year and " - tail" removed, >= 12 chars) within +-1 day. +-1 day because
-        feeds convert UTC to the California date differently. A prefix match ("Demo Day" vs "Demo Day Finals")
-        counts only on the SAME day, so two different events on adjacent days are not merged.
+        feeds convert UTC to the California date differently. On an ADJACENT day the equal title counts only
+        when the two URLs are equal or at least one side has no URL: two links mean two different events.
+        A prefix match ("Demo Day" vs "Demo Day Finals") counts only on the SAME day, so two different events
+        on adjacent days are not merged.
       - Both checks also run against already imported ICS files (--exclude), so re-runs add only new events.
   * UID is deterministic: sha1(normalized URL + "|" + start date), or sha1(title + "|" + start date) without a
     URL. It depends only on the row itself, never on how many rows of the current export share the URL, so a
     re-import updates instead of duplicating, and series dates get distinct UIDs (Google would otherwise merge
     them). Tradeoff: a one-off event whose date moves gets a NEW UID, so its old copy stays in the calendar until
     you delete it (the --exclude dedup still stops the moved copy from being re-added on the next run).
+  * A feed event with an exact start but no known end is written with DTSTART only (no DTEND, RFC 5545 allows
+    it), instead of a zero-length DTEND equal to DTSTART.
   * Timed sheet rows use TZID=America/Los_Angeles, and the calendar carries the matching VTIMEZONE block.
 
 Input: --in a.json b.json ... [--exclude old.ics ...] --out new.ics [--prefix tag] [--reminders 14,7]
@@ -68,20 +72,34 @@ def norm_title(t):
     return re.sub(r"[^a-z0-9]+", "", re.sub(r"\b20\d\d\b", "", t))
 
 
-def near_dup(title, start, seen):
+def near_dup(title, start, seen, url="", seen_urls=None):
     """True if a near-duplicate title is already seen.
 
-    Equal normalized titles (>= 12 chars) match within +-1 day (feeds disagree on the California date).
+    seen: {ISO date: {normalized titles}}. url: this row's URL (any form, normalized here with nurl()).
+    seen_urls: {(ISO date, normalized title): {normalized URLs, "" for an event without one}} or None.
+
+    Equal normalized titles (>= 12 chars) always match on the same day. On an adjacent day (+-1, feeds disagree
+    on the California date) they match only when the URLs are equal after nurl() or at least one side has no
+    URL: two different links are two different events, e.g. a two-evening programme with one title (review
+    finding 2026-12-21). Without seen_urls, or for a title missing from it, the seen side counts as "no URL".
     A prefix match ("bigdemoday" vs "bigdemodayfinals") matches only on the same day: across adjacent days it
     merged different events of one organizer (review finding 2026-12-21)."""
     n = norm_title(title)
     if len(n) < 12:
         return False
+    u = nurl(url)
     d = dt.date.fromisoformat(start)
     for k in (-1, 0, 1):
-        for m in seen.get((d + dt.timedelta(days=k)).isoformat(), ()):
-            if m == n or (k == 0 and len(m) >= 12 and (m.startswith(n) or n.startswith(m))):
-                return True
+        day = (d + dt.timedelta(days=k)).isoformat()
+        for m in seen.get(day, ()):
+            if k == 0:
+                if m == n or (len(m) >= 12 and (m.startswith(n) or n.startswith(m))):
+                    return True
+            elif m == n:
+                # Adjacent day: compare links. No record for the seen title means its URL is unknown -> match.
+                theirs = (seen_urls or {}).get((day, m)) or {""}
+                if not u or "" in theirs or u in theirs:
+                    return True
     return False
 
 
@@ -130,10 +148,12 @@ def parse_time(raw):
 
 
 def existing_keys(paths):
-    """Read already imported ICS files -> (urls {url: {dates}}, titles {date: {norm titles}}).
+    """Read already imported ICS files -> (urls {url: {dates}}, titles {date: {norm titles}}, title_urls).
 
-    Dates matter for URLs because a weekly series shares one URL: only the same URL within +-1 day is a dup."""
-    urls, tks = {}, {}
+    Dates matter for URLs because a weekly series shares one URL: only the same URL within +-1 day is a dup.
+    title_urls is {(date, norm title): {normalized URLs of that event, "" when it has none}}; near_dup() needs
+    it to tell two different same-title events on adjacent days apart."""
+    urls, tks, turls = {}, {}, {}
     for p in paths:
         with open(p, encoding="utf-8") as f:
             t = re.sub(r"\r?\n[ \t]", "", f.read())
@@ -142,18 +162,24 @@ def existing_keys(paths):
             d = re.search(r"^DTSTART[^:]*:(\d{8})", ev, re.M)
             day = f"{d.group(1)[:4]}-{d.group(1)[4:6]}-{d.group(1)[6:]}" if d else ""
             u = re.search(r"^URL[^:\r\n]*:(.*?)\r?$", ev, re.M)
+            mine = set()  # every URL this event carries: the URL property and "Link:" lines of the description
             if u and u.group(1).strip():
-                urls.setdefault(nurl(u.group(1)), set()).add(day)
+                mine.add(nurl(u.group(1)))
             for m in re.finditer(r"Link: (\S+?)(\\n|\r?$)", ev, re.M):
-                urls.setdefault(nurl(m.group(1)), set()).add(day)
+                mine.add(nurl(m.group(1)))
+            mine.discard("")
+            for x in mine:
+                urls.setdefault(x, set()).add(day)
             if s and day:
-                tks.setdefault(day, set()).add(norm_title(s.group(1).replace("\\,", ",")))
-    return urls, tks
+                n = norm_title(s.group(1).replace("\\,", ","))
+                tks.setdefault(day, set()).add(n)
+                turls.setdefault((day, n), set()).update(mine or {""})
+    return urls, tks, turls
 
 
 def dedup(data, exclude_paths=()):
     """Apply junk filter and series-aware URL + near-title dedup. Returns (kept_rows, n_dup, n_junk)."""
-    urls, tks = existing_keys(exclude_paths)
+    urls, tks, turls = existing_keys(exclude_paths)
     in_count = {}
     for r in data:
         k = nurl(r.get("url"))
@@ -169,12 +195,14 @@ def dedup(data, exclude_paths=()):
             junk += 1
             continue
         series = bool(u) and (in_count.get(u, 0) > 1 or u in old_series)
-        if (u and (url_dup(urls.get(u), r["start"]) if series else u in urls)) or near_dup(r["title"], r["start"], tks):
+        if (u and (url_dup(urls.get(u), r["start"]) if series else u in urls)) or near_dup(r["title"], r["start"], tks, u, turls):
             dup += 1
             continue
         if u:
             urls.setdefault(u, set()).add(r["start"])
         tks.setdefault(r["start"], set()).add(norm_title(r["title"]))
+        # Remember the kept row's link ("" = none) so a same-title row on an adjacent day can be compared by URL.
+        turls.setdefault((r["start"], norm_title(r["title"])), set()).add(u)
         rows.append(r)
     return rows, dup, junk
 
@@ -216,7 +244,10 @@ def uid_for(row):
 
 
 def render(rows, prefix="bayai", reminders=(14, 7)):
-    """Rows -> ICS text (CRLF, folded), with the America/Los_Angeles VTIMEZONE. One VALARM per reminder day."""
+    """Rows -> ICS text (CRLF, folded), with the America/Los_Angeles VTIMEZONE. One VALARM per reminder day.
+
+    A row with start_utc but no end_utc (end time unknown) gets DTSTART only: no DTEND is written, because a
+    DTEND equal to DTSTART claims a zero-length event. Does not validate the rows or sort them."""
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     rem_text = ", ".join(f"{d} days" for d in reminders) + " before" if reminders else "none"
     L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Palo Alto AI Research Lab//bay-area-ai-events//EN",
@@ -231,11 +262,11 @@ def render(rows, prefix="bayai", reminders=(14, 7)):
                 f"source_event_key={prefix}-{uid}")
         L += ["BEGIN:VEVENT", f"UID:{prefix}-{uid}@bay-area-ai-events", f"DTSTAMP:{now}"]
         tm = parse_time(r.get("time")) if not r.get("start_utc") else None
-        # Three time shapes, most precise first: exact UTC instants from the feed; a one-day event with a
-        # parsed local time (ends 23:59 when the end is not after the start); otherwise an all-day event,
+        # Three time shapes, most precise first: exact UTC instants from the feed (DTEND only when the end
+        # is known); a one-day event with a parsed local time (ends 23:59 when the end is not after the start); otherwise an all-day event,
         # where DTEND is exclusive and therefore the day after the last day.
         if r.get("start_utc"):
-            L += [f"DTSTART:{r['start_utc']}", f"DTEND:{r.get('end_utc') or r['start_utc']}"]
+            L += [f"DTSTART:{r['start_utc']}"] + ([f"DTEND:{r['end_utc']}"] if r.get("end_utc") else [])
         elif tm and r["start"] == r["end"]:
             d = r["start"].replace("-", "")
             st, en = tm

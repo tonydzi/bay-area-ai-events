@@ -75,11 +75,20 @@ class VEvent(dict):
 
 def events(ics_text):
     """Yield VEVENTs as dicts; property parameters are dropped from keys (DTSTART;TZID=... -> DTSTART) and kept
-    in the VEvent's .params instead."""
-    cur = None
+    in the VEvent's .params instead.
+
+    Lines of a component nested in the VEVENT (VALARM and any other BEGIN:x ... END:x block) are skipped: an alarm
+    has its own DESCRIPTION/SUMMARY, and reading them as event properties overwrote the event text and lost the
+    Luma link (review finding 2026-12-21). Does not return the nested components themselves."""
+    cur, nested = None, 0  # nested = how many BEGIN:x blocks are open inside the current VEVENT
     for line in unfold(ics_text):
-        if line == "BEGIN:VEVENT":
+        if cur is not None and nested:
+            # Inside a nested component: only track its BEGIN/END so the depth stays right, keep nothing.
+            nested += line.startswith("BEGIN:") - line.startswith("END:")
+        elif line == "BEGIN:VEVENT":
             cur = VEvent()
+        elif cur is not None and line.startswith("BEGIN:"):
+            nested = 1
         elif line == "END:VEVENT" and cur is not None:
             yield cur
             cur = None

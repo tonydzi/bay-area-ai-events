@@ -17,7 +17,8 @@ What it does:
   5. Prints a per-source table (checked N / empty / unavailable) and a summary line.
 
 Exit code: 0 if at least one source was read (checked or empty), 2 if every source was unavailable (the --out file
-is then left unchanged), 1 on bad input (dates, reminders, region, missing --exclude file).
+is then left unchanged) or if --from is later than --to (nothing is fetched or written), 1 on other bad input
+(malformed dates, reminders, region, missing --exclude file).
 Does NOT: register for events, log in anywhere, bypass bot protection, or touch your calendar account.
 Python 3.9+, standard library only.
 """
@@ -98,7 +99,10 @@ def build_parser():
 
 
 def main(argv=None):
-    """CLI entry point; returns the process exit code."""
+    """CLI entry point; returns the process exit code (see the module docstring for the codes).
+
+    Validates all arguments first. A reversed range (--from later than --to) prints an error to stderr and
+    returns 2 before any source is fetched and without creating or changing --out."""
     a = build_parser().parse_args(argv)
     # Validate every argument before any network call: a typo must fail fast with exit code 1.
     try:
@@ -108,6 +112,10 @@ def main(argv=None):
     except ValueError as ex:
         print(f"error: {ex}", file=sys.stderr)
         return 1
+    # ISO dates compare correctly as text. A reversed window would silently produce an empty calendar.
+    if a.since > a.until:
+        print(f"error: --from {a.since} is later than --to {a.until}; swap the dates", file=sys.stderr)
+        return 2
     groups = [g.strip() for g in a.only.split(",") if g.strip()]
     bad = [g for g in groups if g not in GROUPS]
     if bad:
