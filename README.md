@@ -48,7 +48,8 @@ sources: checked N / empty N / unavailable N
 
 Exit code is 0 if at least one source was read and 2 if every source was unavailable (then the `--out` file is
 left unchanged, so an outage never wipes your last good calendar). A reversed range (`--from` later than `--to`) also exits 2
-with an error, before any source is fetched and without touching `--out`. Other bad input (unknown region, missing `--exclude` file) exits 1.
+with an error, before any source is fetched and without touching `--out`. A Luma feed that answers HTTP 200 with something
+other than an iCalendar (an HTML error or bot-check page) counts as `unavailable`, not `empty`. Other bad input (unknown region, missing `--exclude` file) exits 1.
 
 ## Sources
 
@@ -72,6 +73,7 @@ Bot-protected pages are never bypassed.
 - **Near-duplicate titles:** the same title without the year and trailing labels, within ±1 day, because feeds convert UTC to
   the California date differently. On an adjacent day the equal title counts only when the links are equal or one side has
   no link: the same title with two different links on two evenings stays two events.
+- **Unknown end time:** when a feed gives a start but no end, the event is written with `DTSTART` only (no `DTEND`).
 - **Earlier imports:** the same checks run against every `--exclude` file.
 - **Near-duplicate titles, prefix form:** "Demo Day" vs "Demo Day Finals" count as one event only on the same day.
 - **Series seen before:** a URL that an `--exclude` file holds on 2+ dates stays a series, so the last new date is kept.
@@ -113,7 +115,8 @@ The skill calls `run.py`, so the agent needs the repository (a plugin install br
 - `scripts/cv_sheet_pull.py`, `scripts/luma_feeds_pull.py`, `scripts/web_feeds_pull.py` run one source group each and write JSON.
 - `scripts/events_to_ics.py` turns JSON rows into an ICS file (`--in a.json b.json --exclude old.ics --out new.ics`).
 - `scripts/merge_ics.py` merges several ICS files you already imported into one deduplicated calendar
-  (one `VTIMEZONE` per zone, long lines re-folded).
+  (one `VTIMEZONE` per zone, long lines re-folded). It uses the same title rule as above: an equal title on an adjacent day
+  merges only when the links are equal or one side has no link.
 - `tools/make_icon.py` redraws `assets/icon.png` with the standard library only.
 
 ## Security

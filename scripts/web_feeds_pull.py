@@ -71,10 +71,13 @@ def iso(s):
 
 
 def row(source, title, s, e, loc, url, kind="event"):
-    """Common row; start/end are California dates (for the window and display), exact UTC kept for the ICS."""
-    e = e or s
-    return {"kind": kind, "start": common.pacific_date(s), "end": common.pacific_date(e),
-            "start_utc": s.strftime("%Y%m%dT%H%M%SZ"), "end_utc": e.strftime("%Y%m%dT%H%M%SZ"),
+    """Common row; start/end are California dates (for the window and display), exact UTC kept for the ICS.
+
+    s: aware UTC start; e: aware UTC end or None when the feed gives none. With e=None the "end" DATE falls back
+    to the start date (the window filters need a date), but end_utc stays "" so the ICS writer omits DTEND
+    instead of inventing a zero-length event (before 2026-12-21 end_utc was filled with the start)."""
+    return {"kind": kind, "start": common.pacific_date(s), "end": common.pacific_date(e or s),
+            "start_utc": s.strftime("%Y%m%dT%H%M%SZ"), "end_utc": e.strftime("%Y%m%dT%H%M%SZ") if e else "",
             "title": (title or "").strip(), "time": "", "loc": (loc or "").strip()[:200],
             "url": (url or "").strip(), "source": source}
 

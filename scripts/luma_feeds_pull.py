@@ -121,16 +121,20 @@ def in_bay(e, region=None):
 
 
 def to_row(e, source):
-    """VEVENT -> common row; start/end dates are California dates, exact UTC kept in start_utc/end_utc."""
+    """VEVENT -> common row; start/end dates are California dates, exact UTC kept in start_utc/end_utc.
+
+    A VEVENT without DTEND keeps end_utc "" (end unknown) so the ICS writer omits DTEND; only the "end" DATE
+    falls back to the start date, because the window filter needs one. Raises ValueError on a malformed date."""
     s = parse_dt(e["DTSTART"], tzid(e, "DTSTART"))
-    en = parse_dt(e["DTEND"], tzid(e, "DTEND")) if "DTEND" in e else s
+    has_end = "DTEND" in e
+    en = parse_dt(e["DTEND"], tzid(e, "DTEND")) if has_end else s
     if not isinstance(en, dt.datetime) and "DTEND" in e and en > s:
         en -= dt.timedelta(days=1)  # all-day DTEND is exclusive (RFC 5545): 15..16 means the 15th only
     url = e.get("URL") or (re.search(r"https://(?:luma\.com|lu\.ma)/\S+", unesc(e.get("DESCRIPTION", ""))) or [""])[0]
     utc = isinstance(s, dt.datetime)
     return {"kind": "event", "start": common.pacific_date(s), "end": common.pacific_date(en),
             "start_utc": utc_text(s) if utc else "",
-            "end_utc": utc_text(en) if utc and isinstance(en, dt.datetime) else "",
+            "end_utc": utc_text(en) if utc and has_end and isinstance(en, dt.datetime) else "",
             "title": unesc(e.get("SUMMARY", "")).strip(), "time": "",
             "loc": unesc(e.get("LOCATION", "")).strip()[:200], "url": url.strip(), "source": source}
 
@@ -144,13 +148,19 @@ def load_calendars(path=None, sources=None):
 
 
 def pull_calendar(cid, name, since, until, region):
-    """Fetch one calendar; return a common.SourceResult (error set instead of raising)."""
+    """Fetch one calendar; return a common.SourceResult (error set instead of raising).
+
+    A reply without BEGIN:VCALENDAR (an HTML error or bot-check page served with HTTP 200) is reported as
+    unavailable, not as an empty calendar: "empty" would let run.py overwrite the last good output."""
     try:
         req = urllib.request.Request(ICS_URL.format(id=cid), headers=UA)
         with urllib.request.urlopen(req, timeout=60) as r:
             txt = r.read().decode("utf-8", "ignore")
     except Exception as ex:  # one dead feed must not stop the others, but it is reported by name
         return common.SourceResult(name, "luma", error=common.reason(ex))
+    # HTTP 200 does not prove a calendar: a login or challenge page parses to zero events and looked "empty".
+    if "BEGIN:VCALENDAR" not in txt:
+        return common.SourceResult(name, "luma", error="not an iCalendar response (no BEGIN:VCALENDAR)")
     total, keep = 0, []
     for e in events(txt):
         if "DTSTART" not in e:

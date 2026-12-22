@@ -98,13 +98,17 @@ def test_web_iso_accepts_feed_formats(web, value, year, month, day):
 
 
 def test_web_row_uses_california_date(web):
-    """Guard the previous-day California date while preserving the original UTC timestamp."""
+    """Guard the previous-day California date while preserving the original UTC timestamp.
+
+    Expectation changed 2026-12-21 (panel round 2): with no end from the feed, end_utc stays "" instead of
+    copying the start, so the ICS writer omits DTEND; the "end" date still falls back to the start date."""
     start = dt.datetime(2027, 1, 15, 2, tzinfo=dt.timezone.utc)
 
     row = web.row("example.test", "Evening meetup", start, None, "Oakland", "")
 
     assert row["start"] == row["end"] == "2027-01-14"
-    assert row["start_utc"] == row["end_utc"] == "20270115T020000Z"
+    assert row["start_utc"] == "20270115T020000Z"
+    assert row["end_utc"] == ""
 
 
 def test_web_pull_fcal_keeps_events_from_wrapped_response(web, monkeypatch):

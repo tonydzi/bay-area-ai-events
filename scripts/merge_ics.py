@@ -5,7 +5,9 @@ Why: after a few runs the same event (a conference, a demo day, a mixer) can sit
 calendars. Google cannot merge calendars, so rebuild one ICS and import it into a fresh calendar.
 
 Input: --in ICS files in priority order (the first copy of an event wins, so put the richest file first).
-Dedup: same normalized title (events_to_ics.norm_title) within +-1 day, or the same URL within +-1 day.
+Dedup: same normalized title (events_to_ics.norm_title) on the same day; on an adjacent day (+-1) the equal
+title counts only when the URLs are equal or one side has no URL (events_to_ics.links_allow_merge, the same
+rule as the main dedup); or the same URL within +-1 day.
 A URL ending in "/events" is treated as a series listing page and never dedups by itself.
 Output: --out ICS. Every UID becomes <prefix>-<old uid> so Google does not reject the event as one that
 already exists in the old calendar. VALARM blocks are copied unchanged. A UID line that grows past 75 octets
@@ -20,7 +22,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from events_to_ics import VTIMEZONE_LA, fold, norm_title, nurl  # noqa: E402  one source of truth
+from events_to_ics import VTIMEZONE_LA, fold, links_allow_merge, norm_title, nurl  # noqa: E402  one source of truth
 
 
 def blocks(path):
@@ -63,9 +65,14 @@ def field(block, name):
 
 
 def merge(paths, prefix="merged"):
-    """Return (list of re-UID'd VEVENT blocks, number of duplicates removed)."""
-    # seen_t: day -> normalized titles; seen_u: normalized URL -> days. Both are checked within +-1 day,
-    # because feeds convert UTC to a local date differently. The first file to carry an event wins.
+    """Return (list of re-UID'd VEVENT blocks, number of duplicates removed).
+
+    A block is a duplicate when an earlier block has the same normalized title on the same day, or on an
+    adjacent day with compatible links (equal URLs, or a URL missing on either side), or the same non-listing
+    URL within +-1 day. Different URLs + equal title on adjacent days are two events and both stay.
+    Skips blocks without DTSTART; does not compare descriptions or locations."""
+    # seen_t: day -> {normalized title: URLs of the kept events}; seen_u: normalized URL -> days. Both are
+    # checked within +-1 day, because feeds convert UTC to a local date differently. The first file wins.
     seen_t, seen_u, out, dup = {}, {}, [], 0
     for p in paths:
         for b in blocks(p):
@@ -76,12 +83,15 @@ def merge(paths, prefix="merged"):
             t = norm_title(field(b, "SUMMARY").replace("\\,", ","))
             u = nurl(field(b, "URL"))
             near = [day + dt.timedelta(k) for k in (-1, 0, 1)]
+            # Title rule: the same day always matches; an adjacent day only when the links do not contradict.
+            same_title = bool(t) and any(
+                t in seen_t.get(x, {}) and (x == day or links_allow_merge(u, seen_t[x][t])) for x in near)
             # A URL ending in /events is a shared listing page for many events, so it never proves a duplicate.
-            if any(t and t in seen_t.get(x, ()) for x in near) or (
+            if same_title or (
                     u and not u.endswith("/events") and any(x in seen_u.get(u, ()) for x in near)):
                 dup += 1
                 continue
-            seen_t.setdefault(day, set()).add(t)
+            seen_t.setdefault(day, {}).setdefault(t, set()).add(u)
             if u:
                 seen_u.setdefault(u, set()).add(day)
             out.append(reuid(b, prefix))

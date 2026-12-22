@@ -61,7 +61,10 @@ def test_fallback_dst_rule_matches_zoneinfo(monkeypatch):
 
 
 def test_merge_ics_drops_cross_file_duplicates_but_keeps_series(tmp_path):
-    """Guard merge_ics: same title +-1 day across files is merged, an '/events' series page keeps every date."""
+    """Guard merge_ics: same title +-1 day across files is merged, an '/events' series page keeps every date.
+
+    Changed 2026-12-21 (panel round 2): the adjacent-day copy now has no URL. With two different URLs the pair
+    is deliberately kept as two events (tests/test_panel_round4.py guards that side of the rule)."""
     ics = load_script("events_to_ics")
     merge = load_script("merge_ics")
     a, b = tmp_path / "a.ics", tmp_path / "b.ics"
@@ -70,7 +73,7 @@ def test_merge_ics_drops_cross_file_duplicates_but_keeps_series(tmp_path):
         {"title": "Open Lab", "start": "2027-03-04", "end": "2027-03-04", "url": "https://space.invalid/events"},
     ]), encoding="utf-8")
     b.write_text(ics.render([
-        {"title": "Big Demo Day", "start": "2027-03-11", "end": "2027-03-11", "url": "https://other.invalid/d"},
+        {"title": "Big Demo Day", "start": "2027-03-11", "end": "2027-03-11", "url": ""},
         {"title": "Open Lab", "start": "2027-03-11", "end": "2027-03-11", "url": "https://space.invalid/events"},
     ]), encoding="utf-8")
 

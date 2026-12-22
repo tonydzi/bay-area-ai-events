@@ -24,7 +24,7 @@ Rules:
     them). Tradeoff: a one-off event whose date moves gets a NEW UID, so its old copy stays in the calendar until
     you delete it (the --exclude dedup still stops the moved copy from being re-added on the next run).
   * A feed event with an exact start but no known end is written with DTSTART only (no DTEND, RFC 5545 allows
-    it), instead of a zero-length DTEND equal to DTSTART.
+    it), instead of a zero-length DTEND equal to DTSTART. An end equal to the start counts as unknown too.
   * Timed sheet rows use TZID=America/Los_Angeles, and the calendar carries the matching VTIMEZONE block.
 
 Input: --in a.json b.json ... [--exclude old.ics ...] --out new.ics [--prefix tag] [--reminders 14,7]
@@ -72,6 +72,17 @@ def norm_title(t):
     return re.sub(r"[^a-z0-9]+", "", re.sub(r"\b20\d\d\b", "", t))
 
 
+def links_allow_merge(url, theirs):
+    """True if two same-title events on ADJACENT days may be one event, judged by their links.
+
+    url: normalized URL of the new event ("" = none). theirs: set of normalized URLs of the event already kept
+    ("" in it, an empty set or None = that event has no known URL). They may merge when at least one side has
+    no URL or the URLs are equal; two different links mean two different events. Shared by near_dup() here and
+    by merge_ics.merge(), so both tools apply one rule. Does not normalize: pass nurl() values."""
+    theirs = theirs or {""}
+    return not url or "" in theirs or url in theirs
+
+
 def near_dup(title, start, seen, url="", seen_urls=None):
     """True if a near-duplicate title is already seen.
 
@@ -97,8 +108,7 @@ def near_dup(title, start, seen, url="", seen_urls=None):
                     return True
             elif m == n:
                 # Adjacent day: compare links. No record for the seen title means its URL is unknown -> match.
-                theirs = (seen_urls or {}).get((day, m)) or {""}
-                if not u or "" in theirs or u in theirs:
+                if links_allow_merge(u, (seen_urls or {}).get((day, m))):
                     return True
     return False
 
@@ -246,8 +256,9 @@ def uid_for(row):
 def render(rows, prefix="bayai", reminders=(14, 7)):
     """Rows -> ICS text (CRLF, folded), with the America/Los_Angeles VTIMEZONE. One VALARM per reminder day.
 
-    A row with start_utc but no end_utc (end time unknown) gets DTSTART only: no DTEND is written, because a
-    DTEND equal to DTSTART claims a zero-length event. Does not validate the rows or sort them."""
+    A row with start_utc but no end_utc (end time unknown), or with end_utc equal to start_utc (how older
+    pullers filled a missing end), gets DTSTART only: no DTEND is written, because a DTEND equal to DTSTART
+    claims a zero-length event. Does not validate the rows or sort them."""
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     rem_text = ", ".join(f"{d} days" for d in reminders) + " before" if reminders else "none"
     L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Palo Alto AI Research Lab//bay-area-ai-events//EN",
@@ -266,7 +277,8 @@ def render(rows, prefix="bayai", reminders=(14, 7)):
         # is known); a one-day event with a parsed local time (ends 23:59 when the end is not after the start); otherwise an all-day event,
         # where DTEND is exclusive and therefore the day after the last day.
         if r.get("start_utc"):
-            L += [f"DTSTART:{r['start_utc']}"] + ([f"DTEND:{r['end_utc']}"] if r.get("end_utc") else [])
+            end = r.get("end_utc")  # "" / missing / same as the start all mean "end unknown"
+            L += [f"DTSTART:{r['start_utc']}"] + ([f"DTEND:{end}"] if end and end != r["start_utc"] else [])
         elif tm and r["start"] == r["end"]:
             d = r["start"].replace("-", "")
             st, en = tm
