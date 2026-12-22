@@ -64,6 +64,8 @@ def field(block, name):
 
 def merge(paths, prefix="merged"):
     """Return (list of re-UID'd VEVENT blocks, number of duplicates removed)."""
+    # seen_t: day -> normalized titles; seen_u: normalized URL -> days. Both are checked within +-1 day,
+    # because feeds convert UTC to a local date differently. The first file to carry an event wins.
     seen_t, seen_u, out, dup = {}, {}, [], 0
     for p in paths:
         for b in blocks(p):
@@ -74,6 +76,7 @@ def merge(paths, prefix="merged"):
             t = norm_title(field(b, "SUMMARY").replace("\\,", ","))
             u = nurl(field(b, "URL"))
             near = [day + dt.timedelta(k) for k in (-1, 0, 1)]
+            # A URL ending in /events is a shared listing page for many events, so it never proves a duplicate.
             if any(t and t in seen_t.get(x, ()) for x in near) or (
                     u and not u.endswith("/events") and any(x in seen_u.get(u, ()) for x in near)):
                 dup += 1
@@ -86,6 +89,11 @@ def merge(paths, prefix="merged"):
 
 
 def main():
+    """CLI: merge the VEVENTs of several ICS files (--in) into one calendar (--out), dropping repeats.
+
+    Earlier input files win over later ones. Every kept event gets `--prefix-` in front of its UID, and the
+    VTIMEZONE blocks found in the inputs are carried over once per TZID. Prints the kept and dropped counts.
+    Does not fetch anything, does not validate the events and skips VEVENTs without DTSTART."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--in", dest="inp", nargs="+", required=True)
     ap.add_argument("--out", required=True)
@@ -95,6 +103,8 @@ def main():
     head = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Palo Alto AI Research Lab//merge_ics//EN\r\n"
             "CALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\n")
     tzs = timezones(a.inp)
+    # Events that reference the Los Angeles zone need its definition in the same file; add the built-in
+    # one when no input supplied it, otherwise some calendar apps read those times as floating.
     if "America/Los_Angeles" not in tzs and any("TZID=America/Los_Angeles" in b for b in out):
         tzs["America/Los_Angeles"] = "\r\n".join(VTIMEZONE_LA) + "\r\n"
     head += "".join(tzs.values())

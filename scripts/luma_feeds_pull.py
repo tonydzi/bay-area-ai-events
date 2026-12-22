@@ -163,6 +163,12 @@ def pull(since, until, region="bay", sources=None, feeds=None):
 
 
 def main():
+    """CLI: fetch every configured Luma calendar and write the rows in the window to a JSON file (--out).
+
+    --since/--until bound the dates (default: today plus 183 days), --region picks the location filter,
+    --feeds overrides the calendar list. Prints one status line per calendar and the total.
+    Removes only exact (URL or title, date) repeats across calendars; it does not write ICS and does not
+    detect series or near-duplicate titles."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--since", default=dt.date.today().isoformat())
     ap.add_argument("--until", default=(dt.date.today() + dt.timedelta(days=183)).isoformat())

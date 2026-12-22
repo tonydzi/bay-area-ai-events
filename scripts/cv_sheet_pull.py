@@ -118,6 +118,11 @@ def pull(since, until, region="bay", year0=None, sources=None):
 
 
 def main():
+    """CLI: fetch the public events sheet and write the rows inside the window to a JSON file (--out).
+
+    --since/--until give the date window (default: today plus 183 days), --year0 sets the year of the rows
+    above the first separator, --region picks the location filter. Prints one status line per source and
+    the total. Does not deduplicate against other sources and does not write ICS."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--since", default=dt.date.today().isoformat())
     ap.add_argument("--until", default=(dt.date.today() + dt.timedelta(days=183)).isoformat())

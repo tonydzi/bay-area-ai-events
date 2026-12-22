@@ -100,6 +100,7 @@ def build_parser():
 def main(argv=None):
     """CLI entry point; returns the process exit code."""
     a = build_parser().parse_args(argv)
+    # Validate every argument before any network call: a typo must fail fast with exit code 1.
     try:
         dt.date.fromisoformat(a.since)
         dt.date.fromisoformat(a.until)
@@ -124,6 +125,8 @@ def main(argv=None):
     print(f"window {a.since}..{a.until}, region {a.region}, groups {','.join(groups)}")
     results = collect(a.since, a.until, a.region, groups, sources)
     data = [r for res in results for r in res.rows]
+    # If no source answered at all, keep the previous output file instead of overwriting it with an
+    # empty calendar; exit code 2 tells the caller apart from a bad argument (1).
     if not any(r.status != "unavailable" for r in results):
         print(table(results))
         print(f"every source unavailable: {a.out} left unchanged", file=sys.stderr)

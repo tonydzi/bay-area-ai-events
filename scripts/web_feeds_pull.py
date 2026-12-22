@@ -82,6 +82,8 @@ def row(source, title, s, e, loc, url, kind="event"):
 def pull_cv(since, region=None, feed=None):
     """Cerebral Valley API, 200 per page, starting at `since`."""
     reg, off, out, feed = _region(region), 0, [], _feed(feed, "cv")
+    # Offset pagination: keep asking for the next 200 until the reported total is covered or a page comes
+    # back empty (the second check stops an endless loop if totalCount is wrong).
     while True:
         q = urllib.parse.urlencode({"approved": "true", "startDateTime": f"{since}T00:00:00.000Z",
                                     "limit": 200, "offset": off})
@@ -178,6 +180,11 @@ def pull(since, until, region="bay", sources=None, only=None):
 
 
 def main():
+    """CLI: fetch the selected web feeds and write their rows to a JSON file (--out).
+
+    --since/--until give the date window (default: today plus 183 days), --only is a comma list of feed
+    keys, --region picks the location filter. Prints one status line per feed and the total.
+    Does not deduplicate across feeds and does not write ICS."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--since", default=dt.date.today().isoformat())
     ap.add_argument("--until", default=(dt.date.today() + dt.timedelta(days=183)).isoformat())

@@ -231,6 +231,9 @@ def render(rows, prefix="bayai", reminders=(14, 7)):
                 f"source_event_key={prefix}-{uid}")
         L += ["BEGIN:VEVENT", f"UID:{prefix}-{uid}@bay-area-ai-events", f"DTSTAMP:{now}"]
         tm = parse_time(r.get("time")) if not r.get("start_utc") else None
+        # Three time shapes, most precise first: exact UTC instants from the feed; a one-day event with a
+        # parsed local time (ends 23:59 when the end is not after the start); otherwise an all-day event,
+        # where DTEND is exclusive and therefore the day after the last day.
         if r.get("start_utc"):
             L += [f"DTSTART:{r['start_utc']}", f"DTEND:{r.get('end_utc') or r['start_utc']}"]
         elif tm and r["start"] == r["end"]:
@@ -258,6 +261,12 @@ def write(path, text):
 
 
 def main():
+    """CLI: read event rows from JSON files (--in), deduplicate them and write one ICS file (--out).
+
+    Rows already present in the --exclude ICS files, repeated in the input, or marked as junk
+    (placeholder/cancelled) are dropped by dedup(). --prefix goes into every UID, --reminders sets the
+    alarm days. Prints the counts of new, duplicate and junk rows.
+    Does not fetch any feed and does not sort the rows; an invalid --reminders value raises ValueError."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--in", dest="inp", nargs="+", required=True)
     ap.add_argument("--exclude", nargs="*", default=[])
