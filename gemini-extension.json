@@ -1,0 +1,6 @@
+{
+  "name": "bay-area-ai-events",
+  "version": "0.1.0",
+  "description": "Pull Bay Area AI events (Cerebral Valley sheet, 22 Luma community calendars, public web feeds) into one deduplicated ICS file for Google Calendar, Outlook or Apple Calendar, and rank them against your goals. Python stdlib only, no API keys, no logins.",
+  "contextFileName": "skills/bay-area-ai-events/SKILL.md"
+}

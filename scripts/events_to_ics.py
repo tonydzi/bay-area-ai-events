@@ -10,11 +10,18 @@ Rules:
         row is a duplicate only if the same URL already exists within +-1 day. A URL seen in one input row is a
         ONE-OFF event: any existing copy of that URL is a duplicate at any date (organizers move dates).
         lu.ma and luma.com count as one host; query strings and fragments are ignored.
+      - A URL also counts as a series when an --exclude file already holds it on 2+ different dates, so the last
+        remaining date of a weekly series is not mistaken for a moved one-off after the others were imported.
       - Title: same normalized title (year and " - tail" removed, >= 12 chars) within +-1 day. +-1 day because
-        feeds convert UTC to the California date differently.
+        feeds convert UTC to the California date differently. A prefix match ("Demo Day" vs "Demo Day Finals")
+        counts only on the SAME day, so two different events on adjacent days are not merged.
       - Both checks also run against already imported ICS files (--exclude), so re-runs add only new events.
-  * UID is stable (sha1 of URL, or URL+date for series, or title+date) so re-importing updates instead of
-    duplicating; series dates get distinct UIDs, otherwise Google would merge them into one event.
+  * UID is deterministic: sha1(normalized URL + "|" + start date), or sha1(title + "|" + start date) without a
+    URL. It depends only on the row itself, never on how many rows of the current export share the URL, so a
+    re-import updates instead of duplicating, and series dates get distinct UIDs (Google would otherwise merge
+    them). Tradeoff: a one-off event whose date moves gets a NEW UID, so its old copy stays in the calendar until
+    you delete it (the --exclude dedup still stops the moved copy from being re-added on the next run).
+  * Timed sheet rows use TZID=America/Los_Angeles, and the calendar carries the matching VTIMEZONE block.
 
 Input: --in a.json b.json ... [--exclude old.ics ...] --out new.ics [--prefix tag] [--reminders 14,7]
 Does NOT: verify dates with organizers (the status line says so) or touch any calendar account.
@@ -62,14 +69,18 @@ def norm_title(t):
 
 
 def near_dup(title, start, seen):
-    """True if within +-1 day an event exists whose normalized title (>= 12 chars) equals or prefixes this one."""
+    """True if a near-duplicate title is already seen.
+
+    Equal normalized titles (>= 12 chars) match within +-1 day (feeds disagree on the California date).
+    A prefix match ("bigdemoday" vs "bigdemodayfinals") matches only on the same day: across adjacent days it
+    merged different events of one organizer (review finding 2026-12-21)."""
     n = norm_title(title)
     if len(n) < 12:
         return False
     d = dt.date.fromisoformat(start)
     for k in (-1, 0, 1):
         for m in seen.get((d + dt.timedelta(days=k)).isoformat(), ()):
-            if m == n or (len(m) >= 12 and (m.startswith(n) or n.startswith(m))):
+            if m == n or (k == 0 and len(m) >= 12 and (m.startswith(n) or n.startswith(m))):
                 return True
     return False
 
@@ -88,8 +99,9 @@ def url_dup(days, start):
 
 
 def esc(s):
-    """ICS text escaping."""
-    return (s or "").replace("\\", "\\\\").replace(",", "\\,").replace(";", "\\;").replace("\n", "\\n")
+    """ICS text escaping. CR/CRLF become \\n too: a raw CR would end the content line early."""
+    s = (s or "").replace("\r\n", "\n").replace("\r", "\n")
+    return s.replace("\\", "\\\\").replace(",", "\\,").replace(";", "\\;").replace("\n", "\\n")
 
 
 def fold(line):
@@ -146,13 +158,17 @@ def dedup(data, exclude_paths=()):
     for r in data:
         k = nurl(r.get("url"))
         in_count[k] = in_count.get(k, 0) + 1
+    # Series evidence from earlier imports: the same URL on 2+ different dates in the --exclude files. Without it
+    # a weekly series reduced to one remaining row by --exclude looked like a one-off and was dropped at any date.
+    # Taken before the loop, so rows kept in this run do not turn a one-off into a "series".
+    old_series = {u for u, days in urls.items() if len({d for d in days if d}) > 1}
     rows, dup, junk = [], 0, 0
     for r in data:
         u = nurl(r.get("url"))
         if JUNK.search(r.get("title") or ""):
             junk += 1
             continue
-        series = bool(u) and in_count.get(u, 0) > 1
+        series = bool(u) and (in_count.get(u, 0) > 1 or u in old_series)
         if (u and (url_dup(urls.get(u), r["start"]) if series else u in urls)) or near_dup(r["title"], r["start"], tks):
             dup += 1
             continue
@@ -164,9 +180,13 @@ def dedup(data, exclude_paths=()):
 
 
 def parse_reminders(s):
-    """'14,7' -> [14, 7]; '' or 'none' -> [] (no alarms). Raises ValueError on negative or non-numeric days."""
+    """Parse --reminders into a list of whole days before the event.
+
+    '' or 'none' -> [] (no alarms). '14,7' -> [14, 7]. A 0 means an alarm AT the start (TRIGGER:-P0D), the same
+    whether it is alone ('0' -> [0]) or in a list ('14,0' -> [14, 0]); before 2026-12-21 a lone '0' silently meant
+    "no alarms" while '14,0' kept the 0. Raises ValueError on negative or non-numeric days."""
     s = (s or "").strip().lower()
-    if s in ("", "none", "0"):
+    if s in ("", "none"):
         return []
     days = [int(x) for x in s.split(",") if x.strip()]
     if any(d < 0 for d in days):
@@ -174,21 +194,35 @@ def parse_reminders(s):
     return days
 
 
+# Standard VTIMEZONE for America/Los_Angeles (US rules since 2007: PDT from the 2nd Sunday of March, PST from
+# the 1st Sunday of November). RFC 5545 requires a VTIMEZONE for every TZID a calendar uses; Google tolerates its
+# absence, stricter clients (Outlook, some CalDAV servers) do not. merge_ics reuses this block.
+LA_TZID = "America/Los_Angeles"
+VTIMEZONE_LA = ["BEGIN:VTIMEZONE", f"TZID:{LA_TZID}", "X-LIC-LOCATION:America/Los_Angeles",
+                "BEGIN:DAYLIGHT", "TZOFFSETFROM:-0800", "TZOFFSETTO:-0700", "TZNAME:PDT",
+                "DTSTART:19700308T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU", "END:DAYLIGHT",
+                "BEGIN:STANDARD", "TZOFFSETFROM:-0700", "TZOFFSETTO:-0800", "TZNAME:PST",
+                "DTSTART:19701101T020000", "RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU", "END:STANDARD",
+                "END:VTIMEZONE"]
+
+
+def uid_for(row):
+    """Deterministic 16-hex UID body for a row: sha1(normalized URL|start), or sha1(title|start) without a URL.
+
+    Depends only on the row (not on the rest of the export), see the module docstring for the tradeoff."""
+    u = nurl(row.get("url"))
+    key = f"{u}|{row['start']}" if u else f"{row['title']}|{row['start']}"
+    return hashlib.sha1(key.encode()).hexdigest()[:16]
+
+
 def render(rows, prefix="bayai", reminders=(14, 7)):
-    """Rows -> ICS text (CRLF, folded). Each event gets one VALARM per reminder day."""
-    seen_url = {}
-    for r in rows:
-        k = nurl(r.get("url"))
-        seen_url[k] = seen_url.get(k, 0) + 1
+    """Rows -> ICS text (CRLF, folded), with the America/Los_Angeles VTIMEZONE. One VALARM per reminder day."""
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     rem_text = ", ".join(f"{d} days" for d in reminders) + " before" if reminders else "none"
     L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Palo Alto AI Research Lab//bay-area-ai-events//EN",
-         "CALSCALE:GREGORIAN", "METHOD:PUBLISH"]
+         "CALSCALE:GREGORIAN", "METHOD:PUBLISH"] + VTIMEZONE_LA
     for r in rows:
-        u = nurl(r.get("url"))
-        # A series sharing one URL gets a UID from URL+date, otherwise Google merges all its dates into one event.
-        key = (f"{u}|{r['start']}" if seen_url[u] > 1 else u) if u else f"{r['title']}|{r['start']}"
-        uid = hashlib.sha1(key.encode()).hexdigest()[:16]
+        uid = uid_for(r)
         src = r.get("source") or "unknown source"
         desc = (f"Tag (auto, from title): {why(r['title'])}\n"
                 f"Status: not registered. Source: {src}; date not verified with the organizer.\n"
@@ -229,7 +263,7 @@ def main():
     ap.add_argument("--exclude", nargs="*", default=[])
     ap.add_argument("--out", required=True)
     ap.add_argument("--prefix", default="bayai")
-    ap.add_argument("--reminders", default="14,7", help="days before, comma separated; 'none' for no alarms")
+    ap.add_argument("--reminders", default="14,7", help="days before, comma separated; 0 = at the start; 'none' or empty = no alarms")
     a = ap.parse_args()
     data = []
     for p in a.inp:

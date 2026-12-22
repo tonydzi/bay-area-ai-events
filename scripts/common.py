@@ -7,6 +7,7 @@ What it does:
   * to_pacific() converts an aware UTC datetime to America/Los_Angeles wall time. It uses zoneinfo when the
     tz database is available and falls back to the US DST rule (second Sunday of March to first Sunday of
     November) otherwise, so the scripts stay stdlib-only and still work on Windows without tzdata.
+  * zone_to_utc() is the reverse: wall time in a named zone (default California) -> aware UTC.
   * SourceResult is the per-source report row printed by run.py (checked / empty / unavailable).
 
 What it does NOT do: any network access. Pullers own their HTTP calls.
@@ -90,6 +91,25 @@ def to_pacific(x):
         return x.astimezone(_LA).replace(tzinfo=None)
     off = -7 if _us_dst(x.astimezone(dt.timezone.utc)) else -8
     return (x.astimezone(dt.timezone.utc) + dt.timedelta(hours=off)).replace(tzinfo=None)
+
+
+def zone_to_utc(naive, tzid=None):
+    """Wall-clock time in zone tzid (naive datetime) -> aware UTC datetime.
+
+    tzid=None (floating time, RFC 5545) is read as California time: the feeds are Bay Area calendars.
+    Uses zoneinfo when it knows tzid; otherwise (no tz database, or an unknown/Windows-style TZID) it falls back to
+    the America/Los_Angeles rule above, which is right for every Bay Area feed seen so far. In the fallback an
+    ambiguous or skipped DST hour resolves to the offset in force one hour later (rare: 1-3 AM on two nights a year)."""
+    if tzid:
+        try:
+            from zoneinfo import ZoneInfo
+            return naive.replace(tzinfo=ZoneInfo(tzid)).astimezone(dt.timezone.utc)
+        except Exception:  # unknown zone name or no tz database: use the Pacific rule
+            pass
+    if _LA is not None:
+        return naive.replace(tzinfo=_LA).astimezone(dt.timezone.utc)
+    guess = (naive + dt.timedelta(hours=8)).replace(tzinfo=dt.timezone.utc)  # as if PST
+    return guess - dt.timedelta(hours=1) if _us_dst(guess) else guess
 
 
 def pacific_date(x):

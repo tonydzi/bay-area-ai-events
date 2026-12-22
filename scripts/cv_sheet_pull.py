@@ -28,6 +28,8 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
 
+# Defaults from the repo sources.json, used when no registry is passed (direct script runs, tests).
+# pull(sources=...) (run.py --sources) reads sheet_id, csv_export, tabs and top_year from the given registry.
 _SRC = common.load_sources()["cerebral_valley_sheet"]
 SHEET = _SRC["sheet_id"]
 TABS = {kind: t["gid"] for kind, t in _SRC["tabs"].items()}  # kind -> gid
@@ -36,9 +38,10 @@ MON = {m: i for i, m in enumerate(
     "january february march april may june july august september october november december".split(), 1)}
 
 
-def fetch(gid):
-    """Download one tab as a list of CSV rows."""
-    url = _SRC["csv_export"].format(sheet_id=SHEET, gid=gid)
+def fetch(gid, src=None):
+    """Download one tab as a list of CSV rows. src: the cerebral_valley_sheet block (default: repo sources.json)."""
+    src = src or _SRC
+    url = src["csv_export"].format(sheet_id=src["sheet_id"], gid=gid)
     req = urllib.request.Request(url, headers={"User-Agent": "bay-area-ai-events/1.0"})
     with urllib.request.urlopen(req, timeout=60) as r:
         return list(csv.reader(io.StringIO(r.read().decode("utf-8"))))
@@ -49,6 +52,8 @@ def dates(raw, year):
 
     Raises ValueError for impossible dates (February 30); rows() skips those."""
     s = raw.strip().replace("–", "-")
+    s = re.sub(r"\b(jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?(?=\s|$)",
+               lambda m: next(k for k in MON if k.startswith(m.group(1).lower()[:3])), s, flags=re.I)
     m = re.match(r"(\d{1,2}) ([A-Za-z]+)", s)
     if m and m.group(2).lower() in MON:
         d = dt.date(year, MON[m.group(2).lower()], int(m.group(1)))
@@ -60,12 +65,15 @@ def dates(raw, year):
     if not m.group(4):
         return a, a
     mon2 = next((v for k, v in MON.items() if m.group(3) and k.startswith(m.group(3).lower()[:3])), a.month)
-    return a, dt.date(year, mon2, int(m.group(4)))
+    b = dt.date(year, mon2, int(m.group(4)))
+    return a, (b if b >= a else dt.date(year + 1, mon2, int(m.group(4))))  # 'December 30 - January 2' ends next year
 
 
-def rows(kind, gid, year0):
-    """Yield dict rows of one tab; the year comes from separator rows (see module docstring)."""
-    data = fetch(gid)
+def rows(kind, gid, year0, src=None):
+    """Yield dict rows of one tab; the year comes from separator rows (see module docstring).
+
+    src: registry block passed on to fetch(); None keeps the one-argument fetch(gid) call."""
+    data = fetch(gid) if src is None else fetch(gid, src)
     hdr = next((i for i, r in enumerate(data) if len(r) > 1 and r[1].strip() == "Event"), None)
     if hdr is None:
         raise ValueError(f"no header row with 'Event' in tab gid={gid} (new year? update the gid in sources.json)")
@@ -90,14 +98,17 @@ def rows(kind, gid, year0):
 def pull(since, until, region="bay", year0=None, sources=None):
     """Read every tab; return one common.SourceResult per tab (a failing tab does not stop the others).
 
-    sources=None uses the module-level TABS (from the repo sources.json); a registry dict overrides them."""
+    sources=None uses the module-level TABS, SHEET and TOP_YEAR (from the repo sources.json); a registry dict
+    overrides all of them: tabs, sheet_id, csv_export and top_year."""
     reg = region if isinstance(region, common.Region) else common.region(region, sources)
-    tabs = TABS if sources is None else {k: t["gid"] for k, t in sources["cerebral_valley_sheet"]["tabs"].items()}
+    src = None if sources is None else sources["cerebral_valley_sheet"]
+    tabs = TABS if src is None else {k: t["gid"] for k, t in src["tabs"].items()}
+    top = TOP_YEAR if src is None or not src.get("top_year") else int(src["top_year"])
     out = []
     for kind, gid in tabs.items():
         name = f"Cerebral Valley sheet ({kind})"
         try:
-            all_rows = list(rows(kind, gid, year0 or TOP_YEAR))
+            all_rows = list(rows(kind, gid, year0 or top, src))
         except Exception as ex:
             out.append(common.SourceResult(name, "sheet", error=common.reason(ex)))
             continue

@@ -16,7 +16,8 @@ What it does:
   4. Writes one ICS with the configured reminders (default 14 and 7 days before) and optionally the rows as JSON.
   5. Prints a per-source table (checked N / empty / unavailable) and a summary line.
 
-Exit code: 0 if at least one source was read (checked or empty), 2 if every source was unavailable.
+Exit code: 0 if at least one source was read (checked or empty), 2 if every source was unavailable (the --out file
+is then left unchanged), 1 on bad input (dates, reminders, region, missing --exclude file).
 Does NOT: register for events, log in anywhere, bypass bot protection, or touch your calendar account.
 Python 3.9+, standard library only.
 """
@@ -87,7 +88,7 @@ def build_parser():
                     help="last date, YYYY-MM-DD (default today+90)")
     ap.add_argument("--out", default="events.ics", help="ICS file to write")
     ap.add_argument("--exclude", nargs="*", default=[], help="ICS files already imported; their events are skipped")
-    ap.add_argument("--reminders", default="14,7", help="reminder days before each event, e.g. 14,7; 'none' for no alarms")
+    ap.add_argument("--reminders", default="14,7", help="reminder days before each event, e.g. 14,7; 0 = at the start; 'none' or empty = no alarms")
     ap.add_argument("--region", default="bay", help="region key from sources.json (bay, sf)")
     ap.add_argument("--json", dest="json_out", default=None, help="also dump the deduplicated rows to this JSON file")
     ap.add_argument("--only", default=",".join(GROUPS), help="comma list of source groups: sheet,luma,web")
@@ -111,10 +112,22 @@ def main(argv=None):
     if bad:
         print(f"error: unknown group(s) {', '.join(bad)}; use {','.join(GROUPS)}", file=sys.stderr)
         return 1
-    sources = common.load_sources(a.sources)
+    try:
+        sources = common.load_sources(a.sources)
+        common.region(a.region, sources)
+        for p in a.exclude:
+            with open(p, encoding="utf-8"):
+                pass
+    except (OSError, ValueError, KeyError) as ex:
+        print(f"error: {ex}", file=sys.stderr)
+        return 1
     print(f"window {a.since}..{a.until}, region {a.region}, groups {','.join(groups)}")
     results = collect(a.since, a.until, a.region, groups, sources)
     data = [r for res in results for r in res.rows]
+    if not any(r.status != "unavailable" for r in results):
+        print(table(results))
+        print(f"every source unavailable: {a.out} left unchanged", file=sys.stderr)
+        return 2
     rows, dup, junk = events_to_ics.dedup(data, a.exclude)
     rows.sort(key=lambda r: (r["start"], r.get("start_utc") or "", r["title"]))
     events_to_ics.write(a.out, events_to_ics.render(rows, a.prefix, reminders))
@@ -127,7 +140,7 @@ def main(argv=None):
           + (f" (+ {a.json_out})" if a.json_out else ""))
     reminder_text = ", ".join(f"{d}d" for d in reminders) or "none"
     print(f"reminders: {reminder_text}. Import into a separate Google Calendar: Settings > Import & export > Import.")
-    return 0 if any(r.status != "unavailable" for r in results) else 2
+    return 0
 
 
 if __name__ == "__main__":

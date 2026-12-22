@@ -15,6 +15,7 @@ It never tries to get around bot protection: a 403/Cloudflare challenge is repor
 """
 import argparse
 import datetime as dt
+import inspect
 import json
 import os
 import re
@@ -26,8 +27,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common  # noqa: E402
 
 UA = {"User-Agent": "Mozilla/5.0 (compatible) bay-area-ai-events/1.0"}
-FEEDS = {f["key"]: f for f in common.load_sources()["web_feeds"]}
 _BAY = None
+
+
+def feeds(sources=None):
+    """Feed registry {key: {key, name, url, ...}} from `sources` (run.py --sources) or the repo sources.json.
+
+    Read at call time, not import time: a module-level copy of the repo file ignored --sources (review 2026-12-21)."""
+    return {f["key"]: f for f in (sources or common.load_sources())["web_feeds"]}
+
+
+def _feed(feed, key):
+    """The feed dict the caller passed, or the repo registry entry `key` when called directly (tests, scripts)."""
+    return feed if feed is not None else feeds()[key]
 
 
 def _region(region):
@@ -67,17 +79,17 @@ def row(source, title, s, e, loc, url, kind="event"):
             "url": (url or "").strip(), "source": source}
 
 
-def pull_cv(since, region=None):
+def pull_cv(since, region=None, feed=None):
     """Cerebral Valley API, 200 per page, starting at `since`."""
-    reg, off, out = _region(region), 0, []
+    reg, off, out, feed = _region(region), 0, [], _feed(feed, "cv")
     while True:
         q = urllib.parse.urlencode({"approved": "true", "startDateTime": f"{since}T00:00:00.000Z",
                                     "limit": 200, "offset": off})
-        d = get(f"{FEEDS['cv']['url']}?{q}")
+        d = get(f"{feed['url']}?{q}")
         for ev in d.get("events", []):
             s = iso(ev.get("startDateTime"))
             if s and reg.text(ev.get("location") or ""):
-                out.append(row(FEEDS["cv"]["name"], ev.get("name"), s, iso(ev.get("endDateTime")),
+                out.append(row(feed["name"], ev.get("name"), s, iso(ev.get("endDateTime")),
                                f"{ev.get('venue') or ''}, {ev.get('location')}".strip(", "), ev.get("url"),
                                "hack" if (ev.get("type") or "").upper() == "HACKATHON" else "event"))
         off += 200
@@ -85,31 +97,31 @@ def pull_cv(since, region=None):
             return out
 
 
-def pull_sfai(since, region=None):
+def pull_sfai(since, region=None, feed=None):
     """sanfranciscoaievents.com JSON Feed; online events are dropped."""
-    reg, out = _region(region), []
-    for it in get(FEEDS["sfai"]["url"]).get("items", []):
+    reg, out, feed = _region(region), [], _feed(feed, "sfai")
+    for it in get(feed["url"]).get("items", []):
         ev = it.get("_event") or {}
         s = iso(ev.get("starts_at"))
         if not s or ev.get("is_online"):
             continue
         loc = ", ".join(x for x in [ev.get("location_name"), ev.get("venue_address"), ev.get("venue_city")] if x)
         if reg.text(loc):
-            out.append(row(FEEDS["sfai"]["name"], it.get("title"), s, iso(ev.get("ends_at")), loc,
+            out.append(row(feed["name"], it.get("title"), s, iso(ev.get("ends_at")), loc,
                            ev.get("registration_url") or ev.get("official_url") or it.get("url"),
                            "hack" if "hack" in (ev.get("event_type") or "").lower() else "event"))
     return out
 
 
-def pull_fcal(since, region=None):
+def pull_fcal(since, region=None, feed=None):
     """foundercal.com (city=sf); a missing venue counts as San Francisco; event_url preferred."""
-    reg, out = _region(region), []
-    d = get(FEEDS["fcal"]["url"])
+    reg, out, feed = _region(region), [], _feed(feed, "fcal")
+    d = get(feed["url"])
     for ev in (d.get("events") if isinstance(d, dict) else d) or []:
         s = iso(ev.get("start_at"))
         loc = ev.get("venue") or "San Francisco"
         if s and reg.text(loc):
-            out.append(row(FEEDS["fcal"]["name"], ev.get("title"), s, iso(ev.get("end_at")), loc,
+            out.append(row(feed["name"], ev.get("title"), s, iso(ev.get("end_at")), loc,
                            ev.get("event_url") or ev.get("register_url"),
                            "hack" if ev.get("type") == "hackathon" else "event"))
     return out
@@ -118,11 +130,11 @@ def pull_fcal(since, region=None):
 MON = {m: i for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)}
 
 
-def pull_devpost(since, region=None):
+def pull_devpost(since, region=None, feed=None):
     """Devpost: upcoming/open in-person hackathons, at most 19 pages, filtered by region text."""
-    reg, out, page = _region(region), [], 1
+    reg, out, page, feed = _region(region), [], 1, _feed(feed, "devpost")
     while page < 20:
-        d = get(f"{FEEDS['devpost']['url']}?status[]=upcoming&status[]=open&challenge_type[]=in-person&page={page}")
+        d = get(f"{feed['url']}?status[]=upcoming&status[]=open&challenge_type[]=in-person&page={page}")
         hs = d.get("hackathons", [])
         for h in hs:
             loc = (h.get("displayed_location") or {}).get("location", "")
@@ -134,7 +146,7 @@ def pull_devpost(since, region=None):
             y1 = int(m.group(3) or y2)
             a = dt.datetime(y1, MON[m.group(1).lower()], int(m.group(2)), 17, tzinfo=dt.timezone.utc)
             b = dt.datetime(y2, MON[(m.group(4) or m.group(1)).lower()], int(m.group(5)), 17, tzinfo=dt.timezone.utc)
-            out.append(row(FEEDS["devpost"]["name"], h.get("title"), a, b, loc, h.get("url"), "hack"))
+            out.append(row(feed["name"], h.get("title"), a, b, loc, h.get("url"), "hack"))
         if not hs or page * 9 >= (d.get("meta") or {}).get("total_count", 0):
             break
         page += 1
@@ -147,11 +159,16 @@ PULLERS = {"cv": pull_cv, "sfai": pull_sfai, "fcal": pull_fcal, "devpost": pull_
 def pull(since, until, region="bay", sources=None, only=None):
     """Run the selected feeds; return one common.SourceResult per feed."""
     reg = region if isinstance(region, common.Region) else common.region(region, sources)
+    registry = feeds(sources)
     results = []
     for key in only or list(PULLERS):
-        name = FEEDS.get(key, {}).get("name", key)
+        name = registry.get(key, {}).get("name", key)
+        fn = PULLERS[key]
         try:
-            got = PULLERS[key](since, reg)
+            # The registry entry goes to every puller that takes `feed`; a simple (since, region) puller (a test
+            # double or your own) still works.
+            extra = {"feed": registry[key]} if "feed" in inspect.signature(fn).parameters else {}
+            got = fn(since, reg, **extra)
         except Exception as ex:
             results.append(common.SourceResult(name, "web", error=common.reason(ex)))
             continue

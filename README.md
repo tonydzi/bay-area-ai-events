@@ -30,10 +30,11 @@ Options:
 | `--from`, `--to` | Date window, inclusive (default: today to today+90) |
 | `--out events.ics` | Calendar file to write |
 | `--exclude old.ics ...` | ICS files you already imported; their events are skipped (series-aware) |
-| `--reminders 14,7` | Reminder days before each event (default 14 and 7); `none` for no alarms |
+| `--reminders 14,7` | Reminder days before each event (default 14 and 7); `0` = at the start; `none` or empty = no alarms |
 | `--region bay` | `bay` (whole Bay Area, default) or `sf` (San Francisco city); defined in `sources.json` |
 | `--json rows.json` | Also dump the deduplicated rows for ranking or your own scripts |
 | `--only sheet,luma,web` | Run only some source groups |
+| `--sources my.json` | Use another source registry (sheet id, tabs, Luma calendars, web feeds, regions) |
 
 At the end you get a per-source table:
 
@@ -45,7 +46,8 @@ devpost.com (in-person ...)     web    unavailable          0       0  HTTPError
 sources: checked N / empty N / unavailable N
 ```
 
-Exit code is 0 if at least one source was read and 2 if every source was unavailable.
+Exit code is 0 if at least one source was read and 2 if every source was unavailable (then the `--out` file is
+left unchanged, so an outage never wipes your last good calendar). Bad input (unknown region, missing `--exclude` file) exits 1.
 
 ## Sources
 
@@ -69,7 +71,13 @@ Bot-protected pages are never bypassed.
 - **Near-duplicate titles:** the same title without the year and trailing labels, within ±1 day, because feeds convert UTC to
   the California date differently.
 - **Earlier imports:** the same checks run against every `--exclude` file.
-- **Stable UIDs:** re-importing updates events and does not duplicate them.
+- **Near-duplicate titles, prefix form:** "Demo Day" vs "Demo Day Finals" count as one event only on the same day.
+- **Series seen before:** a URL that an `--exclude` file holds on 2+ dates stays a series, so the last new date is kept.
+- **Stable UIDs:** the UID is a hash of the normalized URL and the start date (title and date without a URL). It never
+  depends on the rest of the export, so re-importing updates events and does not duplicate them. Tradeoff: if a
+  one-off event moves to a new date it gets a new UID, and the old copy stays in your calendar until you delete it.
+- **Time zones:** Luma times given with `TZID=` are converted from that zone (not read as UTC). Sheet times are written
+  as `TZID=America/Los_Angeles` and the file carries the matching `VTIMEZONE` block.
 
 ## Why this exists (numbers from one real run)
 
@@ -79,22 +87,37 @@ Bot-protected pages are never bypassed.
 - A dedup bug that collapsed weekly series (every Thursday at one URL) into a single event was caught by tests.
   The series tests now guard against it.
 
-## Use as an agent skill
+## Install as an agent plugin or skill
 
 The skill lives in [`skills/bay-area-ai-events/SKILL.md`](skills/bay-area-ai-events/SKILL.md) in the open Agent Skills
 format (YAML frontmatter `name` + `description`). It covers when to use the skill, the steps, a ranking rubric (goal fit, who
 attends, cost, distance, deadline), the checks to run before saying done, and the known failure modes.
+The skill calls `run.py`, so the agent needs the repository (a plugin install brings it along).
 
-- **Claude Code:** copy `skills/bay-area-ai-events` to `~/.claude/skills/` (personal) or `.claude/skills/` in a project.
-- **Codex / Cursor / Gemini CLI / other agents:** copy the folder to the skills directory your agent reads, or point the agent at
-  `SKILL.md` ("follow skills/bay-area-ai-events/SKILL.md").
-- The skill calls `run.py`. Keep the repository checked out, or let the agent clone it.
+- **Any agent, one command** ([skills CLI](https://github.com/vercel-labs/skills)):
+  `npx skills add tonydzi/bay-area-ai-events`
+- **Claude Code plugin** (manifest `.claude-plugin/plugin.json`, marketplace `.claude-plugin/marketplace.json`):
+  `/plugin install bay-area-ai-events --marketplace tonydzi/bay-area-ai-events`
+  (older Claude Code: `/plugin marketplace add tonydzi/bay-area-ai-events`, then `/plugin install bay-area-ai-events@bay-area-ai-events`).
+- **Codex plugin** (manifest `.codex-plugin/plugin.json`, icon `assets/icon.png`): add this repository as a plugin
+  source in Codex and install `bay-area-ai-events`, or copy `skills/bay-area-ai-events` into `~/.agents/skills/`.
+- **Gemini CLI extension** (manifest `gemini-extension.json`):
+  `gemini extensions install https://github.com/tonydzi/bay-area-ai-events`
+- **Manual:** copy `skills/bay-area-ai-events` to `~/.claude/skills/` (Claude Code) or to the skills folder your agent reads,
+  or point the agent at `SKILL.md` ("follow skills/bay-area-ai-events/SKILL.md").
 
 ## Other scripts
 
 - `scripts/cv_sheet_pull.py`, `scripts/luma_feeds_pull.py`, `scripts/web_feeds_pull.py` run one source group each and write JSON.
 - `scripts/events_to_ics.py` turns JSON rows into an ICS file (`--in a.json b.json --exclude old.ics --out new.ics`).
-- `scripts/merge_ics.py` merges several ICS files you already imported into one deduplicated calendar.
+- `scripts/merge_ics.py` merges several ICS files you already imported into one deduplicated calendar
+  (one `VTIMEZONE` per zone, long lines re-folded).
+- `tools/make_icon.py` redraws `assets/icon.png` with the standard library only.
+
+## Security
+
+See [SECURITY.md](SECURITY.md): report through a private GitHub security advisory. The tool reads only public feeds,
+writes only the local files you name and uses no credentials.
 
 ## Tests
 

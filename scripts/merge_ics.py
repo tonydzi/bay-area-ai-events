@@ -8,7 +8,9 @@ Input: --in ICS files in priority order (the first copy of an event wins, so put
 Dedup: same normalized title (events_to_ics.norm_title) within +-1 day, or the same URL within +-1 day.
 A URL ending in "/events" is treated as a series listing page and never dedups by itself.
 Output: --out ICS. Every UID becomes <prefix>-<old uid> so Google does not reject the event as one that
-already exists in the old calendar. VALARM blocks are copied unchanged.
+already exists in the old calendar. VALARM blocks are copied unchanged. A UID line that grows past 75 octets
+is re-folded (RFC 5545, UTF-8 safe). VTIMEZONE: one block per TZID is kept (the first one found in the inputs;
+the standard America/Los_Angeles block if an event uses that TZID and no input carried one).
 Does NOT touch any calendar account; importing is a separate manual step.
 """
 import argparse
@@ -18,15 +20,39 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from events_to_ics import norm_title, nurl  # noqa: E402  one source of truth for title/url normalization
+from events_to_ics import VTIMEZONE_LA, fold, norm_title, nurl  # noqa: E402  one source of truth
 
 
 def blocks(path):
     """Yield raw VEVENT blocks (folded lines kept) from an ICS file."""
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8", newline="") as f:  # newline="" keeps CRLF, so the output stays CRLF
         t = f.read()
     for m in re.finditer(r"BEGIN:VEVENT\r?\n.*?END:VEVENT\r?\n?", t, re.S):
         yield m.group(0)
+
+
+def timezones(paths):
+    """Return {TZID: raw VTIMEZONE block} with the first block per TZID across the input files."""
+    out = {}
+    for p in paths:
+        with open(p, encoding="utf-8", newline="") as f:
+            t = f.read()
+        for m in re.finditer(r"BEGIN:VTIMEZONE\r?\n.*?END:VTIMEZONE\r?\n?", t, re.S):
+            tz = field(m.group(0), "TZID").strip()
+            if tz and tz not in out:
+                out[tz] = m.group(0) if m.group(0).endswith("\n") else m.group(0) + "\r\n"
+    return out
+
+
+def reuid(block, prefix):
+    """Prefix the first UID of a VEVENT block and re-fold that property to <= 75 octets per line.
+
+    The UID may already be folded in the input, so it is unfolded first; the rest of the block is untouched."""
+    m = re.search(r"^UID:.*?\r?\n(?:[ \t].*?\r?\n)*", block, re.M)
+    if not m:
+        return block
+    value = re.sub(r"\r?\n[ \t]", "", m.group(0)).rstrip("\r\n")
+    return block[:m.start()] + fold(f"UID:{prefix}-{value[4:]}") + "\r\n" + block[m.end():]
 
 
 def field(block, name):
@@ -55,7 +81,7 @@ def merge(paths, prefix="merged"):
             seen_t.setdefault(day, set()).add(t)
             if u:
                 seen_u.setdefault(u, set()).add(day)
-            out.append(re.sub(r"^UID:", f"UID:{prefix}-", b, count=1, flags=re.M))
+            out.append(reuid(b, prefix))
     return out, dup
 
 
@@ -68,6 +94,10 @@ def main():
     out, dup = merge(a.inp, a.prefix)
     head = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Palo Alto AI Research Lab//merge_ics//EN\r\n"
             "CALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\n")
+    tzs = timezones(a.inp)
+    if "America/Los_Angeles" not in tzs and any("TZID=America/Los_Angeles" in b for b in out):
+        tzs["America/Los_Angeles"] = "\r\n".join(VTIMEZONE_LA) + "\r\n"
+    head += "".join(tzs.values())
     with open(a.out, "w", encoding="utf-8", newline="") as f:
         f.write(head + "".join(x if x.endswith("\n") else x + "\r\n" for x in out) + "END:VCALENDAR\r\n")
     print(f"{a.out}: events {len(out)}, duplicates removed {dup}")

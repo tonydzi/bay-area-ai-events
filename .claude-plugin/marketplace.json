@@ -1,0 +1,15 @@
+{
+  "name": "bay-area-ai-events",
+  "description": "Bay Area AI events tool by Anton Dziatkovskii, packaged as a Claude Code plugin.",
+  "owner": {
+    "name": "Anton Dziatkovskii",
+    "url": "https://github.com/tonydzi"
+  },
+  "plugins": [
+    {
+      "name": "bay-area-ai-events",
+      "source": "./",
+      "description": "Bay Area AI events from every public source in one deduplicated ICS file."
+    }
+  ]
+}

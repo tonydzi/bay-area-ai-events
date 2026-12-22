@@ -38,25 +38,56 @@ def unesc(s):
     return s.replace("\\n", "\n").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
 
 
-def parse_dt(v):
-    """'20270115T020000Z' -> aware UTC datetime; '20270115' -> date (all-day)."""
+def parse_dt(v, tzid=None):
+    """ICS date-time -> aware UTC datetime, or a date for all-day values.
+
+    '20270115T020000Z' is UTC. '20270114T180000' with tzid='America/Los_Angeles' (DTSTART;TZID=...) is wall time
+    in that zone and is converted to UTC; before 2026-12-21 it was wrongly read as UTC (7-8 hours off, often the
+    wrong California date). Without Z and without TZID (floating time) it is read as California time, see
+    common.zone_to_utc(). '20270115' -> date (all-day)."""
     if "T" in v:
-        return dt.datetime.strptime(v.rstrip("Z"), "%Y%m%dT%H%M%S").replace(tzinfo=dt.timezone.utc)
+        if v.endswith("Z"):
+            return dt.datetime.strptime(v[:-1], "%Y%m%dT%H%M%S").replace(tzinfo=dt.timezone.utc)
+        return common.zone_to_utc(dt.datetime.strptime(v, "%Y%m%dT%H%M%S"), tzid)
     return dt.datetime.strptime(v, "%Y%m%d").date()
 
 
+def tzid(e, key):
+    """TZID parameter of property `key` in a parsed VEVENT (events() keeps it in e.params), or None."""
+    m = re.search(r"(?:^|;)TZID=\"?([^;\":]+)", getattr(e, "params", {}).get(key, ""))
+    return m.group(1) if m else None
+
+
+def utc_text(x):
+    """Aware datetime -> '20270115T020000Z' (the exact start/end form the ICS writer emits)."""
+    return x.astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+class VEvent(dict):
+    """Property name -> value of one VEVENT, plus .params: property name -> raw parameter text ('TZID=...').
+
+    A plain dict for every caller (and equality); the parameters ride along so TZID is not lost."""
+
+    def __init__(self):
+        super().__init__()
+        self.params = {}
+
+
 def events(ics_text):
-    """Yield VEVENTs as dicts; property parameters are dropped from keys (DTSTART;TZID=... -> DTSTART)."""
+    """Yield VEVENTs as dicts; property parameters are dropped from keys (DTSTART;TZID=... -> DTSTART) and kept
+    in the VEvent's .params instead."""
     cur = None
     for line in unfold(ics_text):
         if line == "BEGIN:VEVENT":
-            cur = {}
+            cur = VEvent()
         elif line == "END:VEVENT" and cur is not None:
             yield cur
             cur = None
         elif cur is not None and ":" in line:
             k, v = line.split(":", 1)
-            cur[k.split(";")[0]] = v
+            name, _, params = k.partition(";")
+            cur[name] = v
+            cur.params[name] = params
 
 
 _DEFAULT_REGION = None
@@ -82,11 +113,15 @@ def in_bay(e, region=None):
 
 def to_row(e, source):
     """VEVENT -> common row; start/end dates are California dates, exact UTC kept in start_utc/end_utc."""
-    s, en = parse_dt(e["DTSTART"]), parse_dt(e.get("DTEND", e["DTSTART"]))
+    s = parse_dt(e["DTSTART"], tzid(e, "DTSTART"))
+    en = parse_dt(e["DTEND"], tzid(e, "DTEND")) if "DTEND" in e else s
+    if not isinstance(en, dt.datetime) and "DTEND" in e and en > s:
+        en -= dt.timedelta(days=1)  # all-day DTEND is exclusive (RFC 5545): 15..16 means the 15th only
     url = e.get("URL") or (re.search(r"https://(?:luma\.com|lu\.ma)/\S+", unesc(e.get("DESCRIPTION", ""))) or [""])[0]
     utc = isinstance(s, dt.datetime)
     return {"kind": "event", "start": common.pacific_date(s), "end": common.pacific_date(en),
-            "start_utc": e["DTSTART"] if utc else "", "end_utc": e.get("DTEND", "") if utc else "",
+            "start_utc": utc_text(s) if utc else "",
+            "end_utc": utc_text(en) if utc and isinstance(en, dt.datetime) else "",
             "title": unesc(e.get("SUMMARY", "")).strip(), "time": "",
             "loc": unesc(e.get("LOCATION", "")).strip()[:200], "url": url.strip(), "source": source}
 

@@ -1,6 +1,7 @@
 """Tests for the source registry, region/timezone helpers, merge_ics, the skill file and public-text hygiene."""
 import datetime as dt
 import json
+import os
 import re
 
 import pytest
@@ -96,8 +97,12 @@ def test_skill_frontmatter_follows_agent_skills_format():
     assert 30 <= len(desc) <= 400
 
 
-PRIVATE = re.compile(r"/Users/|/Volumes/|E:\\\\|bb@|\bu/2\b|590983|macstudio|mayak|conf_radar|luma-apply|"
-                     r"event-entry|[\w.+-]+@(gmail|proton|icloud)\.com|\+1 ?\d{3}", re.I)
+# Generic markers only: local paths, Google account indexes, personal emails, phones. Internal names of your own
+# machines or tools must not be written into a public file, so add them at run time instead:
+#   BAYAI_PRIVATE_MARKERS="name1,name2" python -m pytest
+_EXTRA = [re.escape(x.strip()) for x in os.environ.get("BAYAI_PRIVATE_MARKERS", "").split(",") if x.strip()]
+PRIVATE = re.compile("|".join([r"/Users/|/Volumes/|E:\\\\|\bu/\d\b|[\w.+-]+@(gmail|proton|icloud)\.com|\+1 ?\d{3}"]
+                              + _EXTRA), re.I)
 
 
 def test_public_files_contain_no_private_markers():
