@@ -23,7 +23,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from events_to_ics import VTIMEZONE_LA, distinct_sessions, fold, links_allow_merge, norm_title, nurl  # noqa: E402  one source of truth
+from events_to_ics import VTIMEZONE_LA, distinct_sessions, exact_start, fold, links_allow_merge, norm_title, nurl  # noqa: E402  one source of truth
 
 
 def blocks(path):
@@ -75,7 +75,7 @@ def merge(paths, prefix="merged"):
     Skips blocks without DTSTART; does not compare descriptions or locations."""
     # seen_t: day -> {normalized title: URLs of the kept events}; seen_u: normalized URL -> days. Both are
     # checked within +-1 day, because feeds convert UTC to a local date differently. The first file wins.
-    # seen_s: (day, title) -> {(URL, DTSTART text)} of the kept events, for the same-day session rule.
+    # seen_s: (day, title) -> {(URL, exact_start() text)} of the kept events, for the same-day session rule.
     seen_t, seen_u, seen_s, out, dup = {}, {}, {}, [], 0
     for p in paths:
         for b in blocks(p):
@@ -87,6 +87,9 @@ def merge(paths, prefix="merged"):
             t = norm_title(field(b, "SUMMARY").replace("\\,", ","))
             u = nurl(field(b, "URL"))
             near = [day + dt.timedelta(k) for k in (-1, 0, 1)]
+            # Compare starts in UTC: one file may write TZID wall time and another UTC for the same evening.
+            zone = re.search(r"^DTSTART[^:\r\n]*;TZID=\"?([^;\":\r\n]+)", re.sub(r"\r?\n[ \t]", "", b), re.M)
+            when = exact_start(when, zone.group(1) if zone else "")
             # Title rule: the same day always matches; an adjacent day only when the links do not contradict.
             same_title = bool(t) and any(
                 t in seen_t.get(x, {}) and (

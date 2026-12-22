@@ -21,6 +21,7 @@ Rules:
         are 2 hours or more apart AND both have links that differ (distinct_sessions): a 10:00 and an 18:00
         session with their own pages are two events. Two sources listing one event have different links but
         the same time, so they still merge; a missing time or link keeps the old "duplicate" answer.
+        Sheet times (Pacific text) and TZID wall times are converted to UTC before the comparison.
       - Both checks also run against already imported ICS files (--exclude), so re-runs add only new events.
   * UID is deterministic: sha1(normalized URL + "|" + start date), or sha1(title + "|" + start date) without a
     URL. It depends only on the row itself, never on how many rows of the current export share the URL, so a
@@ -38,7 +39,12 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import common  # noqa: E402  time-zone conversion lives in one place
 
 TAGS = [
     (r"anthropic|claude|openai|codex|gemini|deepmind|\bxai\b|grok|\bmeta\b|llama|nvidia|gtc",
@@ -102,6 +108,31 @@ def start_instant(value):
         return bool(m.group(2)), dt.datetime.strptime(m.group(1), "%Y%m%dT%H%M%S")
     except ValueError:  # 8+6 digits that are not a real date-time
         return None
+
+
+def exact_start(value, tzid=""):
+    """DTSTART text plus its TZID -> start text that can be compared: wall time in a named zone becomes UTC.
+
+    '20270114T100000' with tzid 'America/Los_Angeles' -> '20270114T180000Z'. UTC text, a date only, text that is
+    not a real time, and wall time without a zone are returned unchanged. Without this step a sheet event
+    (written with TZID) and a Luma event (written in UTC) could not be compared at all (updated: 2026-12-22)."""
+    t = start_instant(value)
+    if t is None or t[0] or not tzid:
+        return value or ""
+    return common.zone_to_utc(t[1], tzid).strftime("%Y%m%dT%H%M%SZ")
+
+
+def row_start(row):
+    """Exact UTC start text of an input row, or "" when the row has no usable start time.
+
+    Feed rows carry start_utc. Sheet rows carry only a Pacific time range as text ('10:00AM - 1:00PM'); it is
+    read with parse_time() under the same condition render() uses: a one-day event."""
+    if row.get("start_utc"):
+        return row["start_utc"]
+    tm = parse_time(row.get("time"))
+    if not tm or row["start"] != row.get("end", row["start"]):
+        return ""
+    return exact_start(f"{row['start'].replace('-', '')}T{tm[0]}", LA_TZID)
 
 
 def distinct_sessions(url, when, others):
@@ -213,15 +244,15 @@ def existing_keys(paths):
     Dates matter for URLs because a weekly series shares one URL: only the same URL within +-1 day is a dup.
     title_urls is {(date, norm title): {normalized URLs of that event, "" when it has none}}; near_dup() needs
     it to tell two different same-title events on adjacent days apart. title_times is {(date, norm title):
-    {(normalized URL or "", DTSTART text)}} for the same-day session rule (distinct_sessions)."""
+    {(normalized URL or "", exact_start() text)}} for the same-day session rule (distinct_sessions)."""
     urls, tks, turls, ttimes = {}, {}, {}, {}
     for p in paths:
         with open(p, encoding="utf-8") as f:
             t = re.sub(r"\r?\n[ \t]", "", f.read())
         for ev in t.split("BEGIN:VEVENT")[1:]:
             s = re.search(r"^SUMMARY[^:\r\n]*:(.*?)\r?$", ev, re.M)
-            d = re.search(r"^DTSTART[^:]*:(\d{8})(T\d{6}Z?)?", ev, re.M)
-            day = f"{d.group(1)[:4]}-{d.group(1)[4:6]}-{d.group(1)[6:]}" if d else ""
+            d = re.search(r"^DTSTART([^:]*):(\d{8})(T\d{6}Z?)?", ev, re.M)
+            day = f"{d.group(2)[:4]}-{d.group(2)[4:6]}-{d.group(2)[6:]}" if d else ""
             u = re.search(r"^URL[^:\r\n]*:(.*?)\r?$", ev, re.M)
             mine = set()  # every URL this event carries: the URL property and "Link:" lines of the description
             if u and u.group(1).strip():
@@ -235,7 +266,9 @@ def existing_keys(paths):
                 n = norm_title(s.group(1).replace("\\,", ","))
                 tks.setdefault(day, set()).add(n)
                 turls.setdefault((day, n), set()).update(mine or {""})
-                when = d.group(1) + (d.group(2) or "")  # date only when the event has no exact time
+                zone = re.search(r";TZID=\"?([^;\":]+)", d.group(1))
+                # Date only when the event has no exact time; a TZID wall time is stored as UTC.
+                when = exact_start(d.group(2) + (d.group(3) or ""), zone.group(1) if zone else "")
                 ttimes.setdefault((day, n), set()).update((x, when) for x in (mine or {""}))
     return urls, tks, turls, ttimes
 
@@ -259,7 +292,7 @@ def dedup(data, exclude_paths=()):
             continue
         series = bool(u) and (in_count.get(u, 0) > 1 or u in old_series)
         if (u and (url_dup(urls.get(u), r["start"]) if series else u in urls)) or near_dup(
-                r["title"], r["start"], tks, u, turls, r.get("start_utc") or "", ttimes):
+                r["title"], r["start"], tks, u, turls, row_start(r), ttimes):
             dup += 1
             continue
         if u:
@@ -267,7 +300,7 @@ def dedup(data, exclude_paths=()):
         tks.setdefault(r["start"], set()).add(norm_title(r["title"]))
         # Remember the kept row's link ("" = none) so a same-title row on an adjacent day can be compared by URL.
         turls.setdefault((r["start"], norm_title(r["title"])), set()).add(u)
-        ttimes.setdefault((r["start"], norm_title(r["title"])), set()).add((u, r.get("start_utc") or ""))
+        ttimes.setdefault((r["start"], norm_title(r["title"])), set()).add((u, row_start(r)))
         rows.append(r)
     return rows, dup, junk
 
