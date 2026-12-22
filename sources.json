@@ -1,0 +1,82 @@
+{
+  "_doc": "Source registry for bay-area-ai-events. One source of truth: every puller and run.py read this file. Add a Luma calendar = one entry in luma_calendars (get the cal- id from https://api.lu.ma/url?url=<slug>). The Cerebral Valley sheet changes tab ids (gid) every new year: copy the new gid from the sheet URL into cerebral_valley_sheet.tabs.",
+  "cerebral_valley_sheet": {
+    "name": "Cerebral Valley events sheet",
+    "sheet_id": "1P6ut7vL-gXKbeDeh3nuPqBjoCupjIt87Sw7TnhumBSU",
+    "url": "https://docs.google.com/spreadsheets/d/1P6ut7vL-gXKbeDeh3nuPqBjoCupjIt87Sw7TnhumBSU",
+    "csv_export": "https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}",
+    "tabs": {
+      "event": {"gid": "1781893986", "label": "2027 Events"},
+      "hack": {"gid": "1799694959", "label": "2027 Hackathons"}
+    },
+    "top_year": 2027,
+    "_note": "Rows are in descending date order. Rows above the first year separator belong to top_year; a separator row 'Y' closes the block of year Y and the rows below it belong to Y-1."
+  },
+  "luma_calendars": {
+    "ics_url": "https://api.lu.ma/ics/get?entity=calendar&id={id}",
+    "calendars": [
+      {"id": "cal-JTdFQadEz0AOxyV", "name": "Bond AI (luma.com/genai-sf)"},
+      {"id": "cal-nMqbWGTGmLVubAx", "name": "AI Tinkerers SF"},
+      {"id": "cal-UCNcNUQEeTHdcnt", "name": "AI Tinkerers (all cities, filtered by region)"},
+      {"id": "cal-Sl7q1nHTRXQzjP2", "name": "Frontier Tower SF (luma.com/frontiertower)"},
+      {"id": "cal-mc9ZW5C3TzHDv6L", "name": "Latent Space (luma.com/ls)"},
+      {"id": "cal-Ve0M7LoDOpdnF3z", "name": "South Park Commons (luma.com/southparkcommons-events)"},
+      {"id": "cal-nfkEvDFat3zN1fe", "name": "Mox (luma.com/mox)"},
+      {"id": "cal-E74MDlDKBaeAwXK", "name": "The AI Collective (luma.com/genai-collective, all cities)"},
+      {"id": "cal-miA10DVm0JQ6nT0", "name": "AGI House (luma.com/agihouse)"},
+      {"id": "cal-4g8MKXGW8nmoHby", "name": "BlueDot Impact (hackathons at Vivarium)"},
+      {"id": "cal-HWtaxKdEvkqLBYJ", "name": "SF Hackathon Collection"},
+      {"id": "cal-F4B0wdJsEABsvTu", "name": "AI Events - San Francisco (luma.com/ai-sf)"},
+      {"id": "cal-SJzaHl9rp50tyQJ", "name": "AI Insiders"},
+      {"id": "cal-qounT8iH8rZ7uJG", "name": "The San Francisco Tech Scene"},
+      {"id": "cal-wZw1YzI9i6i3LCy", "name": "AI Council"},
+      {"id": "cal-ctPXZ12M8T3GP2B", "name": "Aiify.io Events +partners"},
+      {"id": "cal-GDuCrByZc8KbiOD", "name": "Silicon Valley AI Natives (luma.com/sv01)"},
+      {"id": "cal-0kMp7znZmDYWmMt", "name": "Homebrew Club"},
+      {"id": "cal-bhoplcVfio8xHA6", "name": "SensAI Hackademy"},
+      {"id": "cal-t10NUuOywtb0Pqb", "name": "TechEquity AI (Silicon Valley)"},
+      {"id": "cal-ffZMpSc1tJiBS9b", "name": "The Frontier Syndicate"},
+      {"id": "cal-UZeJJZVjk2YiFCz", "name": "Human+Tech Week 2027"}
+    ]
+  },
+  "web_feeds": [
+    {"key": "cv", "name": "cerebralvalley.ai API", "url": "https://api.cerebralvalley.ai/v1/public/event/pull", "documented": false},
+    {"key": "sfai", "name": "sanfranciscoaievents.com", "url": "https://www.sanfranciscoaievents.com/api/events/feed.json", "documented": true},
+    {"key": "fcal", "name": "foundercal.com", "url": "https://foundercal.com/api/events.json?city=sf&limit=200", "documented": false},
+    {"key": "devpost", "name": "devpost.com (in-person hackathons)", "url": "https://devpost.com/api/hackathons", "documented": false}
+  ],
+  "community_spaces": [
+    {"name": "Vivarium", "url": "https://vivarium.sh", "calendar": "https://vivarium.sh/events"},
+    {"name": "AGI House", "url": "https://www.agihouse.org", "calendar": "https://luma.com/agihouse"},
+    {"name": "Mox", "url": "https://moxsf.com", "calendar": "https://luma.com/mox"},
+    {"name": "Frontier Tower", "url": "https://frontiertower.io", "calendar": "https://luma.com/frontiertower"},
+    {"name": "The Kernel", "url": "https://kernellabs.ai/community", "calendar": null},
+    {"name": "South Park Commons", "url": "https://www.southparkcommons.com", "calendar": "https://luma.com/southparkcommons-events"},
+    {"name": "Shack15", "url": "https://www.shack15.com", "calendar": null},
+    {"name": "Latent Space", "url": "https://latent.space", "calendar": "https://luma.com/ls"},
+    {"name": "AI Tinkerers", "url": "https://sf.aitinkerers.org", "calendar": "https://sf.aitinkerers.org"},
+    {"name": "The AI Collective", "url": "https://www.aicollective.com", "calendar": "https://luma.com/genai-collective"}
+  ],
+  "manual_sources": [
+    {"name": "cerebralvalley.ai/events (vendor flagship hackathons, speaker lists)", "url": "https://cerebralvalley.ai/events"},
+    {"name": "Luma discover: San Francisco", "url": "https://luma.com/sf"},
+    {"name": "Partiful (public pages only)", "url": "https://partiful.com"},
+    {"name": "Meetup: AI in San Francisco", "url": "https://www.meetup.com/find/?location=us--ca--san-francisco&keywords=ai"},
+    {"name": "Eventbrite: AI in San Francisco", "url": "https://www.eventbrite.com/d/ca--san-francisco/ai/"},
+    {"name": "Vendor event pages (Anthropic, OpenAI, Google, AWS Startups)", "url": "https://www.anthropic.com/events"}
+  ],
+  "regions": {
+    "bay": {
+      "label": "SF Bay Area",
+      "places": ["San Francisco", "South San Francisco", "Daly City", "Palo Alto", "Menlo Park", "Mountain View", "Stanford", "San Jose", "Berkeley", "Oakland", "Sunnyvale", "Santa Clara", "San Mateo", "Los Altos", "Redwood City", "Hillsborough", "Burlingame", "Cupertino", "Emeryville", "Fremont", "Pleasanton", "Foster City", "Woodside", "Los Gatos", "Alameda", "Walnut Creek", "San Ramon", "Bay Area"],
+      "patterns": ["\\bSF\\b", ", CA 94\\d\\d\\d"],
+      "geo_box": {"lat": [36.9, 38.3], "lon": [-123.1, -121.5]}
+    },
+    "sf": {
+      "label": "San Francisco city",
+      "places": ["San Francisco"],
+      "patterns": ["\\bSF\\b", ", CA 941\\d\\d"],
+      "geo_box": {"lat": [37.70, 37.84], "lon": [-122.53, -122.35]}
+    }
+  }
+}

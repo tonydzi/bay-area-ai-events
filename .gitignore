@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+# generated outputs
+*.ics
+!tests/fixtures/*.ics
+events*.json
+rows*.json
+cv_sheet.json
+luma.json
+web.json
+.DS_Store

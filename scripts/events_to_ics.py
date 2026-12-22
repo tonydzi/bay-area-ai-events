@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""Merge JSON rows from the pullers into one deduplicated ICS file for import into Google Calendar.
+
+Rules:
+  * Every event gets the configured reminders (default 14 and 7 days before: VALARM -P14D, -P7D).
+  * The description carries an auto tag (from the title), status, source, next step and the link.
+  * Junk rows (placeholder / cancelled / test event) are dropped.
+  * Dedup (dedup()):
+      - URL, series-aware: a URL shared by several input rows is a SERIES (one page for every Thursday), so a
+        row is a duplicate only if the same URL already exists within +-1 day. A URL seen in one input row is a
+        ONE-OFF event: any existing copy of that URL is a duplicate at any date (organizers move dates).
+        lu.ma and luma.com count as one host; query strings and fragments are ignored.
+      - Title: same normalized title (year and " - tail" removed, >= 12 chars) within +-1 day. +-1 day because
+        feeds convert UTC to the California date differently.
+      - Both checks also run against already imported ICS files (--exclude), so re-runs add only new events.
+  * UID is stable (sha1 of URL, or URL+date for series, or title+date) so re-importing updates instead of
+    duplicating; series dates get distinct UIDs, otherwise Google would merge them into one event.
+
+Input: --in a.json b.json ... [--exclude old.ics ...] --out new.ics [--prefix tag] [--reminders 14,7]
+Does NOT: verify dates with organizers (the status line says so) or touch any calendar account.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import re
+
+TAGS = [
+    (r"anthropic|claude|openai|codex|gemini|deepmind|\bxai\b|grok|\bmeta\b|llama|nvidia|gtc",
+     "Frontier lab or vendor event: their engineers and DevRel are in the room."),
+    (r"hack|build night|buildathon|\bjam\b", "Hackathon: build in public, meet engineers."),
+    (r"agent|mcp|context|memory|llm|\brl\b|reinforcement|eval|paper|research|frontier",
+     "Agents, LLMs and research: technical crowd."),
+    (r"founder|\bvc\b|investor|pitch|capital|demo day|demo night", "Founders and investors."),
+    (r"jpm|health|pharma|\bbio|clinical|drug|medic|physician|omics", "Healthcare and bio AI."),
+    (r"physical ai|robot|autonom|embodied", "Physical AI and robotics."),
+    (r"security|secure|safety|threat", "AI security and safety."),
+    (r"engineer|devrel|platform|developer|devworld|opsworld|productworld", "Engineering audience."),
+    (r"gtm|marketing|\bcmo|sales|b2b|saas|customer|\bcx\b", "Go-to-market: buyers of AI products."),
+]
+JUNK = re.compile(r"placeholder|\bcancel+ed\b|\btest event\b", re.I)
+
+
+def why(t):
+    """Auto tag from the first matching title rule (keyword guess, not a human judgement; the ICS says so)."""
+    for p, x in TAGS:
+        if re.search(p, t or "", re.I):
+            return x
+    return "General AI networking."
+
+
+def nurl(u):
+    """URL without scheme, www, query, fragment and trailing slash; lu.ma == luma.com."""
+    u = re.sub(r"^https?://(www\.)?", "", (u or "").strip().lower()).split("?")[0].split("#")[0].rstrip("/")
+    return u.replace("lu.ma/", "luma.com/")
+
+
+def norm_title(t):
+    """Title without year, punctuation and tail after ' - ' / ' | ': 'AI Engineer World's Fair 2027' == 'AI Engineer World's Fair'."""
+    t = re.split(r"\s[-\u2013|@]\s", (t or "").lower())[0]
+    return re.sub(r"[^a-z0-9]+", "", re.sub(r"\b20\d\d\b", "", t))
+
+
+def near_dup(title, start, seen):
+    """True if within +-1 day an event exists whose normalized title (>= 12 chars) equals or prefixes this one."""
+    n = norm_title(title)
+    if len(n) < 12:
+        return False
+    d = dt.date.fromisoformat(start)
+    for k in (-1, 0, 1):
+        for m in seen.get((d + dt.timedelta(days=k)).isoformat(), ()):
+            if m == n or (len(m) >= 12 and (m.startswith(n) or n.startswith(m))):
+                return True
+    return False
+
+
+def url_dup(days, start):
+    """True if the same URL already exists within +-1 day of start.
+
+    days: set of ISO dates for this URL, or None. An empty date (old ICS without DTSTART) counts as a duplicate."""
+    if not days:
+        return False
+    d0 = dt.date.fromisoformat(start)
+    for d in days:
+        if not d or abs((dt.date.fromisoformat(d) - d0).days) <= 1:
+            return True
+    return False
+
+
+def esc(s):
+    """ICS text escaping."""
+    return (s or "").replace("\\", "\\\\").replace(",", "\\,").replace(";", "\\;").replace("\n", "\\n")
+
+
+def fold(line):
+    """Fold an ICS line at 73 UTF-8 bytes without splitting a character."""
+    out, cur = [], b""
+    for ch in line:
+        b = ch.encode()
+        if len(cur) + len(b) > 73:
+            out.append(cur.decode())
+            cur = b" " + b
+        else:
+            cur += b
+    out.append(cur.decode())
+    return "\r\n".join(out)
+
+
+def parse_time(raw):
+    """'5:30PM - 8:30PM' (sheet time, Pacific) -> ('173000', '203000') or None."""
+    m = re.match(r"(\d{1,2}):(\d{2})\s*([AP]M)\s*-\s*(\d{1,2}):(\d{2})\s*([AP]M)", (raw or "").strip(), re.I)
+    if not m:
+        return None
+
+    def hm(h, mi, ap):
+        return f"{int(h) % 12 + (12 if ap.upper() == 'PM' else 0):02d}{mi}00"
+    return hm(*m.group(1, 2, 3)), hm(*m.group(4, 5, 6))
+
+
+def existing_keys(paths):
+    """Read already imported ICS files -> (urls {url: {dates}}, titles {date: {norm titles}}).
+
+    Dates matter for URLs because a weekly series shares one URL: only the same URL within +-1 day is a dup."""
+    urls, tks = {}, {}
+    for p in paths:
+        with open(p, encoding="utf-8") as f:
+            t = re.sub(r"\r?\n[ \t]", "", f.read())
+        for ev in t.split("BEGIN:VEVENT")[1:]:
+            s = re.search(r"^SUMMARY[^:\r\n]*:(.*?)\r?$", ev, re.M)
+            d = re.search(r"^DTSTART[^:]*:(\d{8})", ev, re.M)
+            day = f"{d.group(1)[:4]}-{d.group(1)[4:6]}-{d.group(1)[6:]}" if d else ""
+            u = re.search(r"^URL[^:\r\n]*:(.*?)\r?$", ev, re.M)
+            if u and u.group(1).strip():
+                urls.setdefault(nurl(u.group(1)), set()).add(day)
+            for m in re.finditer(r"Link: (\S+?)(\\n|\r?$)", ev, re.M):
+                urls.setdefault(nurl(m.group(1)), set()).add(day)
+            if s and day:
+                tks.setdefault(day, set()).add(norm_title(s.group(1).replace("\\,", ",")))
+    return urls, tks
+
+
+def dedup(data, exclude_paths=()):
+    """Apply junk filter and series-aware URL + near-title dedup. Returns (kept_rows, n_dup, n_junk)."""
+    urls, tks = existing_keys(exclude_paths)
+    in_count = {}
+    for r in data:
+        k = nurl(r.get("url"))
+        in_count[k] = in_count.get(k, 0) + 1
+    rows, dup, junk = [], 0, 0
+    for r in data:
+        u = nurl(r.get("url"))
+        if JUNK.search(r.get("title") or ""):
+            junk += 1
+            continue
+        series = bool(u) and in_count.get(u, 0) > 1
+        if (u and (url_dup(urls.get(u), r["start"]) if series else u in urls)) or near_dup(r["title"], r["start"], tks):
+            dup += 1
+            continue
+        if u:
+            urls.setdefault(u, set()).add(r["start"])
+        tks.setdefault(r["start"], set()).add(norm_title(r["title"]))
+        rows.append(r)
+    return rows, dup, junk
+
+
+def parse_reminders(s):
+    """'14,7' -> [14, 7]; '' or 'none' -> [] (no alarms). Raises ValueError on negative or non-numeric days."""
+    s = (s or "").strip().lower()
+    if s in ("", "none", "0"):
+        return []
+    days = [int(x) for x in s.split(",") if x.strip()]
+    if any(d < 0 for d in days):
+        raise ValueError("reminder days must be >= 0")
+    return days
+
+
+def render(rows, prefix="bayai", reminders=(14, 7)):
+    """Rows -> ICS text (CRLF, folded). Each event gets one VALARM per reminder day."""
+    seen_url = {}
+    for r in rows:
+        k = nurl(r.get("url"))
+        seen_url[k] = seen_url.get(k, 0) + 1
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    rem_text = ", ".join(f"{d} days" for d in reminders) + " before" if reminders else "none"
+    L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Palo Alto AI Research Lab//bay-area-ai-events//EN",
+         "CALSCALE:GREGORIAN", "METHOD:PUBLISH"]
+    for r in rows:
+        u = nurl(r.get("url"))
+        # A series sharing one URL gets a UID from URL+date, otherwise Google merges all its dates into one event.
+        key = (f"{u}|{r['start']}" if seen_url[u] > 1 else u) if u else f"{r['title']}|{r['start']}"
+        uid = hashlib.sha1(key.encode()).hexdigest()[:16]
+        src = r.get("source") or "unknown source"
+        desc = (f"Tag (auto, from title): {why(r['title'])}\n"
+                f"Status: not registered. Source: {src}; date not verified with the organizer.\n"
+                f"Next step: open the link, confirm the date, register if it fits your goals.\n"
+                f"Link: {r.get('url', '')}\nReminders: {rem_text}.\n"
+                f"source_event_key={prefix}-{uid}")
+        L += ["BEGIN:VEVENT", f"UID:{prefix}-{uid}@bay-area-ai-events", f"DTSTAMP:{now}"]
+        tm = parse_time(r.get("time")) if not r.get("start_utc") else None
+        if r.get("start_utc"):
+            L += [f"DTSTART:{r['start_utc']}", f"DTEND:{r.get('end_utc') or r['start_utc']}"]
+        elif tm and r["start"] == r["end"]:
+            d = r["start"].replace("-", "")
+            st, en = tm
+            L += [f"DTSTART;TZID=America/Los_Angeles:{d}T{st}",
+                  f"DTEND;TZID=America/Los_Angeles:{d}T{en if en > st else '235900'}"]
+        else:
+            e = (dt.date.fromisoformat(r["end"]) + dt.timedelta(days=1)).strftime("%Y%m%d")
+            L += [f"DTSTART;VALUE=DATE:{r['start'].replace('-', '')}", f"DTEND;VALUE=DATE:{e}"]
+        L += [f"SUMMARY:{esc(r['title'])}", f"DESCRIPTION:{esc(desc)}", f"URL:{r.get('url', '')}",
+              f"LOCATION:{esc(r.get('loc', ''))}", "TRANSP:TRANSPARENT"]
+        for days in reminders:
+            L += ["BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{esc(r['title'])}", f"TRIGGER:-P{days}D",
+                  "END:VALARM"]
+        L.append("END:VEVENT")
+    L.append("END:VCALENDAR")
+    return "\r\n".join(fold(x) for x in L) + "\r\n"
+
+
+def write(path, text):
+    """Write ICS text with CRLF preserved."""
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--in", dest="inp", nargs="+", required=True)
+    ap.add_argument("--exclude", nargs="*", default=[])
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--prefix", default="bayai")
+    ap.add_argument("--reminders", default="14,7", help="days before, comma separated; 'none' for no alarms")
+    a = ap.parse_args()
+    data = []
+    for p in a.inp:
+        with open(p, encoding="utf-8") as f:
+            data += json.load(f)
+    rows, dup, junk = dedup(data, a.exclude)
+    write(a.out, render(rows, a.prefix, parse_reminders(a.reminders)))
+    print(f"{a.out}: new {len(rows)}, duplicates {dup}, junk (placeholder/cancelled) {junk}")
+
+
+if __name__ == "__main__":
+    main()
