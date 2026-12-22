@@ -17,6 +17,10 @@ Rules:
         when the two URLs are equal or at least one side has no URL: two links mean two different events.
         A prefix match ("Demo Day" vs "Demo Day Finals") counts only on the SAME day, so two different events
         on adjacent days are not merged.
+        On the SAME day an equal title is a duplicate unless both events have an exact start time, the times
+        are 2 hours or more apart AND both have links that differ (distinct_sessions): a 10:00 and an 18:00
+        session with their own pages are two events. Two sources listing one event have different links but
+        the same time, so they still merge; a missing time or link keeps the old "duplicate" answer.
       - Both checks also run against already imported ICS files (--exclude), so re-runs add only new events.
   * UID is deterministic: sha1(normalized URL + "|" + start date), or sha1(title + "|" + start date) without a
     URL. It depends only on the row itself, never on how many rows of the current export share the URL, so a
@@ -83,13 +87,54 @@ def links_allow_merge(url, theirs):
     return not url or "" in theirs or url in theirs
 
 
-def near_dup(title, start, seen, url="", seen_urls=None):
+SESSION_GAP = dt.timedelta(hours=2)  # same title, same day, starts at least this far apart = separate sessions
+
+
+def start_instant(value):
+    """Exact start text -> (is_utc, naive datetime), or None when there is no usable time.
+
+    Accepts the two forms this project writes and reads: '20270115T020000Z' (UTC) and '20270114T180000' (wall
+    time of a TZID). A date only ('20270114'), '' or anything else is None: the time is unknown."""
+    m = re.fullmatch(r"(\d{8}T\d{6})(Z?)", (value or "").strip())
+    if not m:
+        return None
+    try:
+        return bool(m.group(2)), dt.datetime.strptime(m.group(1), "%Y%m%dT%H%M%S")
+    except ValueError:  # 8+6 digits that are not a real date-time
+        return None
+
+
+def distinct_sessions(url, when, others):
+    """True if a same-title event on the SAME day is a separate session from every event already kept.
+
+    url: normalized URL of the new event; when: its exact start text (see start_instant). others: iterable of
+    (normalized URL, start text) of the kept events with that title on that day.
+    Separate means, against EACH kept event: both starts are known and of the same kind (both UTC or both wall
+    time; a mixed pair cannot be compared), they are >= 2 hours apart, and both links exist and differ.
+    Anything less (a missing time or link, equal links, closer starts, no kept events) is False, so the caller
+    keeps treating the pair as one event listed twice. Shared by near_dup() and merge_ics.merge()."""
+    a = start_instant(when)
+    others = list(others or ())
+    if not url or a is None or not others:
+        return False
+    for other_url, other_when in others:
+        b = start_instant(other_when)
+        if not other_url or other_url == url or b is None or a[0] != b[0] or abs(a[1] - b[1]) < SESSION_GAP:
+            return False
+    return True
+
+
+def near_dup(title, start, seen, url="", seen_urls=None, start_utc="", seen_times=None):
     """True if a near-duplicate title is already seen.
 
     seen: {ISO date: {normalized titles}}. url: this row's URL (any form, normalized here with nurl()).
     seen_urls: {(ISO date, normalized title): {normalized URLs, "" for an event without one}} or None.
+    start_utc: this row's exact start ('20270115T020000Z') or "". seen_times: {(ISO date, normalized title):
+    {(normalized URL, start text)}} of the kept events, or None.
 
-    Equal normalized titles (>= 12 chars) always match on the same day. On an adjacent day (+-1, feeds disagree
+    Equal normalized titles (>= 12 chars) match on the same day, except separate sessions: both starts known,
+    >= 2 hours apart and two different links (distinct_sessions(); without start_utc/seen_times, the old answer
+    "duplicate" stays). On an adjacent day (+-1, feeds disagree
     on the California date) they match only when the URLs are equal after nurl() or at least one side has no
     URL: two different links are two different events, e.g. a two-evening programme with one title (review
     finding 2026-12-21). Without seen_urls, or for a title missing from it, the seen side counts as "no URL".
@@ -104,7 +149,11 @@ def near_dup(title, start, seen, url="", seen_urls=None):
         day = (d + dt.timedelta(days=k)).isoformat()
         for m in seen.get(day, ()):
             if k == 0:
-                if m == n or (len(m) >= 12 and (m.startswith(n) or n.startswith(m))):
+                if m == n:
+                    # Same title, same day: one event listed twice, unless time AND link say "another session".
+                    if not distinct_sessions(u, start_utc, (seen_times or {}).get((day, m))):
+                        return True
+                elif len(m) >= 12 and (m.startswith(n) or n.startswith(m)):
                     return True
             elif m == n:
                 # Adjacent day: compare links. No record for the seen title means its URL is unknown -> match.
@@ -158,18 +207,20 @@ def parse_time(raw):
 
 
 def existing_keys(paths):
-    """Read already imported ICS files -> (urls {url: {dates}}, titles {date: {norm titles}}, title_urls).
+    """Read already imported ICS files -> (urls {url: {dates}}, titles {date: {norm titles}}, title_urls,
+    title_times).
 
     Dates matter for URLs because a weekly series shares one URL: only the same URL within +-1 day is a dup.
     title_urls is {(date, norm title): {normalized URLs of that event, "" when it has none}}; near_dup() needs
-    it to tell two different same-title events on adjacent days apart."""
-    urls, tks, turls = {}, {}, {}
+    it to tell two different same-title events on adjacent days apart. title_times is {(date, norm title):
+    {(normalized URL or "", DTSTART text)}} for the same-day session rule (distinct_sessions)."""
+    urls, tks, turls, ttimes = {}, {}, {}, {}
     for p in paths:
         with open(p, encoding="utf-8") as f:
             t = re.sub(r"\r?\n[ \t]", "", f.read())
         for ev in t.split("BEGIN:VEVENT")[1:]:
             s = re.search(r"^SUMMARY[^:\r\n]*:(.*?)\r?$", ev, re.M)
-            d = re.search(r"^DTSTART[^:]*:(\d{8})", ev, re.M)
+            d = re.search(r"^DTSTART[^:]*:(\d{8})(T\d{6}Z?)?", ev, re.M)
             day = f"{d.group(1)[:4]}-{d.group(1)[4:6]}-{d.group(1)[6:]}" if d else ""
             u = re.search(r"^URL[^:\r\n]*:(.*?)\r?$", ev, re.M)
             mine = set()  # every URL this event carries: the URL property and "Link:" lines of the description
@@ -184,12 +235,14 @@ def existing_keys(paths):
                 n = norm_title(s.group(1).replace("\\,", ","))
                 tks.setdefault(day, set()).add(n)
                 turls.setdefault((day, n), set()).update(mine or {""})
-    return urls, tks, turls
+                when = d.group(1) + (d.group(2) or "")  # date only when the event has no exact time
+                ttimes.setdefault((day, n), set()).update((x, when) for x in (mine or {""}))
+    return urls, tks, turls, ttimes
 
 
 def dedup(data, exclude_paths=()):
     """Apply junk filter and series-aware URL + near-title dedup. Returns (kept_rows, n_dup, n_junk)."""
-    urls, tks, turls = existing_keys(exclude_paths)
+    urls, tks, turls, ttimes = existing_keys(exclude_paths)
     in_count = {}
     for r in data:
         k = nurl(r.get("url"))
@@ -205,7 +258,8 @@ def dedup(data, exclude_paths=()):
             junk += 1
             continue
         series = bool(u) and (in_count.get(u, 0) > 1 or u in old_series)
-        if (u and (url_dup(urls.get(u), r["start"]) if series else u in urls)) or near_dup(r["title"], r["start"], tks, u, turls):
+        if (u and (url_dup(urls.get(u), r["start"]) if series else u in urls)) or near_dup(
+                r["title"], r["start"], tks, u, turls, r.get("start_utc") or "", ttimes):
             dup += 1
             continue
         if u:
@@ -213,6 +267,7 @@ def dedup(data, exclude_paths=()):
         tks.setdefault(r["start"], set()).add(norm_title(r["title"]))
         # Remember the kept row's link ("" = none) so a same-title row on an adjacent day can be compared by URL.
         turls.setdefault((r["start"], norm_title(r["title"])), set()).add(u)
+        ttimes.setdefault((r["start"], norm_title(r["title"])), set()).add((u, r.get("start_utc") or ""))
         rows.append(r)
     return rows, dup, junk
 

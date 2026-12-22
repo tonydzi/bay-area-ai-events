@@ -63,7 +63,8 @@ All sources live in [`sources.json`](sources.json). Every puller reads that file
 | manual | Community spaces: Vivarium, AGI House, Mox, Frontier Tower, The Kernel, South Park Commons, Shack15, Latent Space, AI Tinkerers, The AI Collective; plus cerebralvalley.ai/events, Luma discover, Partiful, Meetup, Eventbrite, vendor event pages | Listed with URLs for a human or an agent to open; not scraped |
 
 Three of the web endpoints are undocumented. If one suddenly shows `unavailable` or 0 rows, its parser probably needs a fix.
-Bot-protected pages are never bypassed.
+Bot-protected pages are never bypassed. Limits: events whose `DTSTART` is not a valid RFC 5545 value are skipped (the rest of
+that feed is kept).
 
 ## How dedup works
 
@@ -73,6 +74,9 @@ Bot-protected pages are never bypassed.
 - **Near-duplicate titles:** the same title without the year and trailing labels, within ±1 day, because feeds convert UTC to
   the California date differently. On an adjacent day the equal title counts only when the links are equal or one side has
   no link: the same title with two different links on two evenings stays two events.
+- **Two sessions on one day:** an equal title on the same day is a duplicate, unless both events have an exact start time,
+  the times are 2 hours or more apart and both have links that differ (a 10:00 and an 18:00 session with their own pages).
+  The same event listed by two sources has two links but one time, so it still merges.
 - **Unknown end time:** when a feed gives a start but no end, the event is written with `DTSTART` only (no `DTEND`).
 - **Earlier imports:** the same checks run against every `--exclude` file.
 - **Near-duplicate titles, prefix form:** "Demo Day" vs "Demo Day Finals" count as one event only on the same day.
